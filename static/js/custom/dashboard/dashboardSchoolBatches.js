@@ -825,6 +825,7 @@ function getRequestForEditBatchDetails(formId, moduleId){
 	batchDTO['userId'] = $("#"+formId+" #userId").val();
 	batchDTO['batchId'] = $("#"+formId+" #batchId").val();
 	batchDTO['batchName'] = $("#"+formId+" #batchNameEdit").val();
+	batchDTO['sessionId'] = $("#"+formId+" #batchSession").val();
 	batchDTO['batchStartDate'] = $("#"+formId+" #batchStartDate").val();
 	batchDTO['batchEndDate'] = $("#"+formId+" #batchEndDate").val();
 	batchDTO['batchHolidayDate'] = $("#"+formId+" #batchHolidayDate").val();

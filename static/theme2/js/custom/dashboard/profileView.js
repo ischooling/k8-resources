@@ -335,7 +335,9 @@ function applyChanges(src, keyId,userId,roleModuleId,moduleId){
 	if (keyId !== 'studentMiddleName' && 
 		keyId !== 'fatherMiddleName' && 
 		keyId !== 'motherMiddleName' && 
-		keyId !== 'guardianMiddleName') {
+		keyId !== 'guardianMiddleName' &&
+		keyId !== 'fatherLastName' &&
+		keyId !== 'motherLastName') {
 		
 		if (!validateFields(keyId, fieldValue)) {
 			return false;

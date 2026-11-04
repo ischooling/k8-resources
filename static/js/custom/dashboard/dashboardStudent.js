@@ -1660,6 +1660,39 @@ function editStudentPayment(formId, moduleId) {
         } else {
           showMessage(true, stringMessage[1]);
           $("#editPaymentModal").modal("hide");
+          // Payment edit ke baad row ko in-place DOM update karo (no reload)
+          var payId      = $("#addStudentPaymentForm #userPayId").val().trim();
+          var newAmount  = $("#addStudentPaymentForm #payableAmount2").val().trim();
+          var newAdd     = $("#addStudentPaymentForm #additionalAmount2").val().trim();
+          var newStatus  = $("#addStudentPaymentForm #status2").val().trim();
+          var newTxn     = $("#addStudentPaymentForm #transactionNumber2").val().trim();
+          var newSched   = $("#addStudentPaymentForm #scheduleDate2").val().trim();
+          var newPayDate = $("#addStudentPaymentForm #paymentDate2").val().trim();
+          var $row = $("#record_" + payId);
+          if ($row.length) {
+            // Payment Amount cell update
+            $row.find("td span strong:contains('Payment Amount:')").each(function () {
+              $(this).next("span").text("₹" + parseFloat(newAmount || 0).toLocaleString('en-IN'));
+            });
+            // Additional Amount cell update
+            $row.find("td span strong:contains('Additional Amount:')").each(function () {
+              $(this).get(0).nextSibling.nodeValue = (newAdd || "0");
+            });
+            // Payment Status update
+            $row.find("td span span[id^='payment-status-message-']").text(" " + newStatus);
+            // Scheduled Payment Date update
+            $row.find("td span strong:contains('Scheduled Payment Date:')").each(function () {
+              $(this).get(0).nextSibling.nodeValue = (newSched || "");
+            });
+            // Payment Date update
+            $row.find("td span strong:contains('Payment Date:')").each(function () {
+              $(this).get(0).nextSibling.nodeValue = (newPayDate || "");
+            });
+            // Transaction Ref No update
+            $row.find("td span strong:contains('Trans. Ref. No.:')").each(function () {
+              $(this).get(0).nextSibling.nodeValue = (newTxn || "");
+            });
+          }
         }
         return false;
       }
