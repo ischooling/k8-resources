@@ -1423,7 +1423,7 @@ function bindFileUploadForCSV(uploadIndex, uploadStudentId, uploadStandardId){
             if(isError){
         		uploadErrors.push('Please upload files in following formats csv.');
             }
-            if(data.originalFiles.length && data.originalFiles[0]['size'] > 10485760) {
+            if(data.originalFiles.length && data.originalFiles[0]['size'] > 58368579) {
                 uploadErrors.push('Please upload maximum 10MB file in size.');
                 isError = true;
             }

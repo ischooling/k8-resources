@@ -174,6 +174,8 @@ function callDashboardPageSchool(moduleId, pageNo, replaceDiv, extraParam){
 		callForDashboardData('formIdIfAny','manage-course-content?moduleId='+moduleId);
 	}else if(pageNo=='manage-courses'){
 		callForDashboardData('formIdIfAny','manage-subject-content?moduleId='+moduleId);
+	}else if(pageNo=='manage-subject-version'){
+		callForDashboardData('formIdIfAny','manage-subject-version-content?moduleId='+moduleId);
 //	}else if(pageNo=='30'){
 //		callForDashboardData('formIdIfAny','manage-placement-course');
 //	}else if(pageNo=='31'){
@@ -1747,9 +1749,9 @@ function validateRequestForAddPlacementCourse(formId,isForDelete){
 			timeout : 600000,
 			success : function(data) {
 				if (data['status'] == '0' || data['status'] == '2') {
-					showMessage(true, data['message']);
+					showDashboardSubjectMessage(0, data['message']);
 				} else {
-					showMessage(true, data['message']);
+					showDashboardSubjectMessage(1, data['message']);
 					$('#subjectInfoModal').modal('hide');
 					setTimeout(function(){ callDashboardPageSchool(roleModuleId,'manage-courses'); }, 1000);
 				}
@@ -1760,6 +1762,14 @@ function validateRequestForAddPlacementCourse(formId,isForDelete){
 				return false;
 			}
 		});
+	}
+
+	function showDashboardSubjectMessage(type, message) {
+		if (typeof showMessageTheme2 === 'function' && $('#messageDiv').length > 0) {
+			showMessageTheme2(type, message, '', true);
+		} else {
+			showMessage(type === 0, message);
+		}
 	}
 
 	function validateRequestForAddSubjectB2C(formId){
@@ -1789,7 +1799,7 @@ function validateRequestForAddPlacementCourse(formId,isForDelete){
 		subjectListB2CInfoDTO['costSixMonth']=$("#"+formId+" #costSixMonth").val();
 		subjectListB2CInfoDTO['costNineMonth']=$("#"+formId+" #costNineMonth").val();
 		subjectListB2CInfoDTO['subjectIcon']=$("#"+formId+" #subjectIcon").val();
-		subjectListB2CInfoDTO['controlType']=$("#courseType").val();
+		subjectListB2CInfoDTO['controlType']=$("#"+formId+" #controlType").val();
 
 		if(editor1!=undefined){
 			subjectListB2CInfoDTO['requirement']=escapeCharacters(editor1.getData());

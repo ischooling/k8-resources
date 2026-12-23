@@ -58,16 +58,20 @@ function getLogViewerContent() {
 	}
 	</style>
 
-	<div class="app-page-title mb-3 py-2">
-		<div class="page-title-wrapper">
-			<div class="page-title-heading">
-				<div class="page-title-icon"><i class="fa fa-cog text-primary"></i></div>
-				<div>ViewerLogs</div>
-			</div>
-		</div>
-	</div>
 
 	<div class="main-card mb-3 card">
+		<div class="card-header d-flex align-items-center mb-3"
+			style="padding:14px 18px;background:#001173;color:#ffffff;border-bottom:0;">
+			<div class="mr-3" style="font-size:22px;line-height:1;color:#ffffff;">
+				<i class="fa fa-cog"></i>
+			</div>
+			<div>
+				<h5 class="mb-0" style="font-weight:600;color:#ffffff;">Viewer Logs</h5>
+				<div style="font-size:13px;opacity:.95;color:#ffffff;">
+					View and manage viewer logs
+				</div>
+			</div>
+		</div>
 		<div class="card-body">
 			<div class="log-console-toolbar">
 				<form id="logViewerSearchForm" class="row">

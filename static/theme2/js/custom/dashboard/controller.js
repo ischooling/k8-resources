@@ -95,6 +95,9 @@ function getContent(moduleId, pageNo, replaceDiv, extraParam){
 		$('#dashboardContentInHTMLAdditional').append(getUpdateMeetingResultModal(roleAndModule, USER_ROLE));
 		$('#dashboardContentInHTMLAdditional').append(getMeetingUrlModal(roleAndModule, USER_ROLE));
 		$('#dashboardContentInHTMLAdditional').append(getSendMailModal(roleAndModule, USER_ROLE));
+	}else if(pageNo=='upload-book'){
+		$('#dashboardContentInHTML').html(getUploadBookContent());
+		initUploadBookWizard();
 	}else if(pageNo=='manage-lms-user'){
 		$('#dashboardContentInHTML').html(getManageLmsUserContent('Manage LMS User',roleAndModule,SCHOOL_ID,USER_ID,USER_ROLE));
 

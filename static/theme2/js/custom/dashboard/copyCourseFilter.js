@@ -1,3 +1,15 @@
+function getValueList(value) {
+	if (Array.isArray(value)) {
+		return value.filter(function(item) {
+			return item !== null && item !== undefined && String(item).trim() !== "";
+		});
+	}
+	if (value === null || value === undefined || value === "") {
+		return [];
+	}
+	return [value];
+}
+
 function callAllStandardList(formId) {
 	resetDropdown($('#'+formId+' #gradeDropDown'), 'Select Grade');
 	$.ajax({
@@ -57,7 +69,7 @@ function callCourseProviderList(formId, elementId) {
 
 function callCategoryNameList(formId, value) {
 	resetDropdown($('#studentFilter #categoryName'), 'Select Category Name');
-	var requestExtra = $('#lmsPlatform').val()[0];
+	var requestExtra = $("#lmsPlatform").val();
 	$.ajax({
 		type : "POST",
 		contentType : "application/json",
@@ -192,10 +204,8 @@ function getCallRequestForAdvanceCourseSearchFilter(formId) {
 	var requestFilterCopyCourse = {};
 	var authentication = {};
 	var filterAndCopyCourseDTO = {};
-	filterAndCopyCourseDTO['gradeId'] = $("#" + formId + " #gradeDropDown")
-			.select2('val');
-	filterAndCopyCourseDTO['lmsPlatform'] = $("#" + formId + " #lmsPlatform")
-			.select2('val');
+	filterAndCopyCourseDTO['gradeId'] = getValueList($("#" + formId + " #gradeDropDown").select2('val'));
+	filterAndCopyCourseDTO['lmsPlatform'] = getValueList($("#" + formId + " #lmsPlatform").select2('val'));
 	filterAndCopyCourseDTO['courseName'] = $("#" + formId + " #courseName")
 			.val().trim();
 	filterAndCopyCourseDTO['numberOfRecords'] = $(
@@ -203,12 +213,9 @@ function getCallRequestForAdvanceCourseSearchFilter(formId) {
 	if($("#" + formId + " #lmsCourseId").val().length>0){
 		filterAndCopyCourseDTO['lmsCourseId'] = $("#" + formId + " #lmsCourseId").val().replace(/ /g,"").split(",");
 	}
-	filterAndCopyCourseDTO['categoryName'] = $("#" + formId + " #categoryName")
-			.select2('val');
-	filterAndCopyCourseDTO['lmsCourseType'] = $(
-			"#" + formId + " #lmsCourseType").select2('val');
-	filterAndCopyCourseDTO['courseType'] = $("#" + formId + " #courseType")
-			.select2('val');
+	filterAndCopyCourseDTO['categoryName'] = getValueList($("#" + formId + " #categoryName").select2('val'));
+	filterAndCopyCourseDTO['lmsCourseType'] = $("#" + formId + " #lmsCourseType").select2('val');
+	filterAndCopyCourseDTO['courseType'] = getValueList($("#" + formId + " #courseType").select2('val'));
 	filterAndCopyCourseDTO['syncedLms'] = $("#" + formId + " #SyncedLms").select2('val');
 	filterAndCopyCourseDTO['courseStatus'] = $("#" + formId + " #courseStatus")
 			.select2('val');
@@ -347,7 +354,7 @@ function getRequestForCopyCourse(formId, controlType) {
 	filterAndCopyCourseDTO['endDate'] = $("#" + formId + " #endDate").val()
 			.trim();
 	filterAndCopyCourseDTO['term'] = $("#" + formId + " #term").val();
-	filterAndCopyCourseDTO['lmsPlatform'] = $("#lmsPlatform").val();
+	filterAndCopyCourseDTO['lmsPlatform'] = getValueList($("#lmsPlatform").val());
 	filterAndCopyCourseDTO['schoolId'] = SCHOOL_ID;
 	requestData['filterAndCopyCourseDTO'] = filterAndCopyCourseDTO;
 	authentication['hash'] = getHash();

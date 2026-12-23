@@ -458,6 +458,11 @@ function callDashboardPageSchool(moduleId, pageNo, replaceDiv, extraParam) {
       "formIdIfAny",
       "manage-subject-content?moduleId=" + moduleId
     );
+  } else if (pageNo == "manage-subject-version") {
+    callForDashboardData(
+      "formIdIfAny",
+      "manage-subject-version-content?moduleId=" + moduleId
+    );
     //	}else if(pageNo=='30'){
     //		callForDashboardData('formIdIfAny','manage-placement-course');
     //	}else if(pageNo=='31'){
@@ -861,6 +866,8 @@ function callDashboardPageSchool(moduleId, pageNo, replaceDiv, extraParam) {
     // callForDashboardData('formIdIfAny','student-assign-subject-content?moduleId='+moduleId);
     getContent(moduleId, pageNo, replaceDiv, extraParam);
     //exitFullscreen();
+  } else if (pageNo == "upload-book") {
+    getContent(moduleId, pageNo, replaceDiv, extraParam);
   } else if (pageNo == "entire-course") {
     console.log("dsschool" + pageNo);
     // callForDashboardData('formIdIfAny','student-assign-subject-content?moduleId='+moduleId);
@@ -2933,9 +2940,9 @@ function saveSubjectB2C(
     timeout: 600000,
     success: function (data) {
       if (data["status"] == "0" || data["status"] == "2") {
-        showMessage(true, data["message"]);
+        showDashboardSubjectMessage(0, data["message"]);
       } else {
-        showMessage(true, data["message"]);
+        showDashboardSubjectMessage(1, data["message"]);
         $("#subjectInfoModal").modal("hide");
         setTimeout(function () {
           callDashboardPageSchool(roleModuleId, "manage-courses");
@@ -2948,6 +2955,14 @@ function saveSubjectB2C(
       return false;
     },
   });
+}
+
+function showDashboardSubjectMessage(type, message) {
+  if (typeof showMessageTheme2 === "function" && $("#messageDiv").length > 0) {
+    showMessageTheme2(type, message, "", true);
+  } else {
+    showMessage(type === 0, message);
+  }
 }
 
 function validateRequestForAddSubjectB2C(formId) {
@@ -2997,7 +3012,7 @@ function getRequestForSaveSubjectB2C(formId, moduleId, subjectId, isForDelete) {
   subjectListB2CInfoDTO["subjectIcon"] = $(
     "#" + formId + " #subjectIcon"
   ).val();
-  subjectListB2CInfoDTO["controlType"] = $("#courseType").val();
+  subjectListB2CInfoDTO["controlType"] = $("#" + formId + " #controlType").val();
 
   if (editor1 != undefined) {
     subjectListB2CInfoDTO["requirement"] = escapeCharacters(editor1.getData());

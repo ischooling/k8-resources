@@ -388,8 +388,8 @@ function proceedwithControll(url, response){
                     $('#classTime').html(response['classDate']);
                     $('#className').html(response['className']);
                     $('#subjectName').html(response['subjectName']);
-                    if(response['userRole']=='STUDENT'){
-                        $('#classJoinInSameWindowBody').html(calendarMeetingLinkValidateStudent(url, response));
+                    if(response['userRole']=='STUDENT' || response['userRole']=='PARENT'){
+                        $('#classJoinInSameWindowBody').html(calendarMeetingLinkValidateStudentBlocked(response));
                     }else{
                         $('#classJoinInSameWindowBody').html(calendarMeetingLinkValidateTeacher(url, response));
                     }
@@ -516,7 +516,7 @@ function calendarMeetingLinkValidate(){
                                 </h4>`;
                         }
 					html+=`</div>
-					 <div id="classJoinInSameWindowBody" class="modal-body py-4">
+					 <div id="classJoinInSameWindowBody" class="modal-body py-4" style="color:#212529;background:#fff;">
 					 </div>
 				 </div>
 			 </div>
@@ -584,7 +584,7 @@ function calendarMeetingLinkValidate(){
 		<div id="classWaringMessage" class="full text-center my-4">
 			<h5>The class `+response.className+` | `+response.subjectName+` is scheduled for `+response.classDate+`.</h5><br/>
             <h6>If you are having issues with redirection to the class, please join with the credentials given below. </h6>
-            <h5> Meeting ID : ` + response.meetingId + '<br/>  Meeting Passcode : ' + response.meetingPasscode + `</h6>
+            <h5> Meeting ID : ` + response.meetingId + '<br/>  Meeting Passcode : ' + response.meetingPasscode + `</h5>
             <div class="copy-msg font-size-lg mb-2"></div>
             <a target="_blank" id="classJoinWaring" href="`+url+`" class="btn btn-primary font-size-lg">Join Class Now</a>
             <button  value="`+url+`" class="btn btn-success font-size-lg" onclick="copyLink(this)"><i class="fa fa-copy"></i>&nbsp;Copy Class Link</button>
@@ -603,6 +603,24 @@ function calendarMeetingLinkValidate(){
 		</div>
 	</div>`;
 	return html;
+ }
+ function calendarMeetingLinkValidateStudentBlocked(response){
+	var tag = tt != 'theme1' ? 'h5' : 'h4';
+	var classInfo = response.className+` | `+response.subjectName;
+	var lines = response['dateStatus']=='past'
+		? [`The class `+classInfo+` was scheduled for `+response.classDate+`.`,
+		   `This class has ended. You can no longer join it.`]
+		: [`The class `+classInfo+` is scheduled for `+response.classDate+`.`,
+		   `You can join the class from `+response.canJoindateStart+`.`];
+	return `<div id="classJoinWaringDiv">
+		<div id="classWaringMessage" class="full text-center my-4">
+			<`+tag+`>`+lines[0]+`</`+tag+`>
+			<`+tag+`>`+lines[1]+`</`+tag+`>
+		</div>
+		<div class="full text-center mt-2">
+			<button type="button" class="btn btn-outline-dark font-size-lg" data-dismiss="modal">Close</button>
+		</div>
+	</div>`;
  }
  function teacherCodeForJoinMeeting(url, response){
 	var html=`
