@@ -16,6 +16,7 @@ var bookUploadState = {
 var bookUploadDraftSaveTimer = null;
 var bookUploadDraftSaving = false;
 var bookUploadResumingDraft = false;
+var bookUploadDrafts = [];
 var bookUploadResultsCache = [];
 
 var BOOK_UPLOAD_STEP_LABELS = {
@@ -241,6 +242,9 @@ function saveBookUploadDraft(showToast) {
       if ((data.status === 'Success' || data.status === 'SUCCESS') && showToast) {
         showMessage(false, 'Draft saved');
       }
+      if (data.deleted) {
+        showMessage(true, data.message);
+      }
       loadBookUploadDraftsList();
     },
     error: function() {
@@ -273,6 +277,7 @@ function loadBookUploadDraftsList() {
 
 function renderBookUploadDraftsList(drafts) {
   var container = $('#bookUploadDraftsList');
+  bookUploadDrafts = drafts;
   if (!drafts.length) {
     container.html(
       '<div class="text-muted p-2" style="font-size:13px;background:#f8f9fa;border-radius:5px;">'
@@ -750,14 +755,14 @@ function deleteBookUploadDraft(sessionId, deleteTempFiles) {
 }
 
 function deleteBookUploadDraftFinal(sessionId, deleteTempFiles) {
-  customLoader(true);
+  // Off the list at once; the server deletes the files in the background
+  renderBookUploadDraftsList(bookUploadDrafts.filter(function(draft) { return draft.sessionId !== sessionId; }));
   $.ajax({
     url: getBookUploadApiUrl('delete-draft'),
     type: 'POST',
     contentType: APPLICATION_JSON_VALUE,
     data: JSON.stringify({sessionId: sessionId, deleteTempFiles: !!deleteTempFiles}),
     success: function(data) {
-      customLoader(false);
       if (data.status === 'Success' || data.status === 'SUCCESS') {
         if (bookUploadState.sessionId === sessionId) {
           startNewBookUpload();
@@ -767,10 +772,11 @@ function deleteBookUploadDraftFinal(sessionId, deleteTempFiles) {
         showMessage(false, 'Draft deleted');
       } else {
         showMessage(true, data.message || 'Could not delete draft');
+        loadBookUploadDraftsList();
       }
     },
     error: function() {
-      customLoader(false);
+      loadBookUploadDraftsList();
       showMessage(true, 'Error deleting draft');
     }
   });
@@ -1157,7 +1163,7 @@ function useWholeBookFolder(files, accepted) {
 
 // The same number as BookUploadDraftFileService.PIECE_SIZE
 var BOOK_PIECE_SIZE = 28 * 1024 * 1024;
-var BOOK_PIECE_TRIES = 3;
+var BOOK_FILE_TRIES = 3;
 
 function uploadPdfFile(file, folderFiles, parts) {
   if (!file.name.toLowerCase().endsWith('.pdf')) {
@@ -1172,7 +1178,8 @@ function uploadPdfFile(file, folderFiles, parts) {
   $('#pdfProgressBar').css('width', '10%');
 
   var formData = new FormData();
-  (parts || []).forEach(function(part) {
+  // The server names the pages as page.txt does, such as I-9 for page 9 of Part 1
+  (parts || [{pageTxt: folderFiles && findInBookFolder(folderFiles, /page\.txt$/i)}]).forEach(function(part) {
     if (part.pageTxt) formData.append('pageTxt', part.pageTxt, part.pageTxt.name);
   });
   $('#pdfUploadStatus').text('Uploading PDF (' + (size / (1024 * 1024)).toFixed(1) + ' MB)...');
@@ -2089,11 +2096,20 @@ var bookVideoSending = 0;
 var bookVideoNumbers = {};
 var bookVideoItemCount = 0;
 var bookVideosDone = {};
-var bookVideoResult = {sent: 0, failed: 0};
+var bookVideosSent = 0;
 
 function leaveVideoStep(go) {
   if (bookVideoSending) {
     showMessage(true, 'Please wait, the videos are still uploading');
+    return;
+  }
+  // The failed videos are only listed here, so on another step they would be forgotten
+  var failed = $('#lessonVideoList .video-failed');
+  if (failed.length) {
+    showMessage(true, failed.length + (failed.length === 1 ? ' video has' : ' videos have')
+      + ' failed. Please retry or remove ' + (failed.length === 1 ? 'it' : 'them') + ' before you go on.');
+    failed.closest('.card-body').show();
+    failed[0].scrollIntoView({behavior: 'smooth', block: 'center'});
     return;
   }
   go();
@@ -2243,9 +2259,18 @@ function highestVideoNumber(lessonIndex) {
 }
 
 function handleVideoUpload(lessonIndex, files) {
+  if (!bookVideoSending) bookVideosSent = 0;
   var lesson = bookUploadState.lessons[lessonIndex];
   sortVideosByName(Array.prototype.slice.call(files)).forEach(function(file) {
     var key = bookVideoKey(lesson, file);
+    var failedRow = $('#videoList' + lessonIndex).children('.video-failed').filter(function() {
+      return $(this).data('item').key === key;
+    }).first();
+    if (failedRow.length) {
+      failedRow.data('item').file = file;
+      putVideoInQueueAgain(failedRow);
+      return;
+    }
     // A video that is sent again keeps its place
     var number = bookVideoNumbers[key] = bookVideoNumbers[key] || highestVideoNumber(lessonIndex) + 1;
     var itemId = 'video_' + lessonIndex + '_new_' + (++bookVideoItemCount);
@@ -2256,8 +2281,7 @@ function handleVideoUpload(lessonIndex, files) {
         + '<span class="text-muted" style="font-size:12px;">Waiting...</span>'
       + '</div>'
     );
-    $('#' + itemId).data('number', number);
-    bookVideoQueue.push({
+    var item = {
       lessonIndex: lessonIndex,
       folderName: lesson.folderName,
       key: key,
@@ -2266,12 +2290,38 @@ function handleVideoUpload(lessonIndex, files) {
       courseCode: bookUploadState.courseCode,
       courseName: bookUploadState.courseName,
       file: file,
-      itemId: itemId
-    });
+      itemId: itemId,
+      // What the server already has, so that a retry goes on from there
+      sentPieces: {}
+    };
+    $('#' + itemId).data({number: number, item: item});
+    bookVideoQueue.push(item);
   });
-  if (!bookVideoSending) {
-    bookVideoResult = {sent: 0, failed: 0};
-  }
+  sendNextVideos();
+}
+
+function putVideoInQueueAgain(row) {
+  row.removeClass('video-failed').children('span').last().text('Waiting...');
+  bookVideoQueue.push(row.data('item'));
+}
+
+function retryVideo(itemId) {
+  var row = $('#' + itemId);
+  if (!row.hasClass('video-failed')) return;
+  putVideoInQueueAgain(row);
+  sendNextVideos();
+}
+
+// Nothing of it is in the book yet, so there is nothing to delete on the server
+function removeFailedVideo(itemId) {
+  var row = $('#' + itemId);
+  if (!row.hasClass('video-failed')) return;
+  row.remove();
+  sendNextVideos();
+}
+
+function retryFailedVideos() {
+  $('#lessonVideoList .video-failed').each(function() { putVideoInQueueAgain($(this)); });
   sendNextVideos();
 }
 
@@ -2284,8 +2334,11 @@ function sendNextVideos() {
   }
   $('#videoDropZone button').prop('disabled', bookVideoSending > 0);
   if (!bookVideoSending) {
-    $('#bookVideoProgress').text(bookVideoResult.sent + ' uploaded'
-      + (bookVideoResult.failed ? ', ' + bookVideoResult.failed + ' failed. Add the same videos again to send only those.' : '.'));
+    var failed = $('#lessonVideoList .video-failed').length;
+    $('#bookVideoProgress').html(bookVideosSent + ' uploaded'
+      + (failed ? ', <b class="text-danger">' + failed + ' failed.</b> '
+        + '<button type="button" class="btn btn-sm btn-primary ml-1" onclick="retryFailedVideos();">'
+          + '<i class="fa fa-refresh"></i> Retry Failed Videos</button>' : '.'));
     saveBookUploadDraft(false);
     return;
   }
@@ -2295,8 +2348,10 @@ function sendNextVideos() {
 function sendVideo(item) {
   uploadSingleVideo(item, function(storedName) {
     bookVideoSending--;
-    bookVideoResult[storedName ? 'sent' : 'failed']++;
-    if (storedName) bookVideosDone[item.key] = item.folderName + '/' + storedName;
+    if (storedName) {
+      bookVideosSent++;
+      bookVideosDone[item.key] = item.folderName + '/' + storedName;
+    }
     sendNextVideos();
   });
 }
@@ -2305,20 +2360,22 @@ function uploadSingleVideo(item, onDone) {
   var file = item.file;
   var row = $('#' + item.itemId);
   var storedName = '';
-  row.find('span:last').text('Uploading...');
+  row.children('span').last().text('Uploading...');
 
   function showFailed(message) {
-    row.addClass('video-failed').find('span:last').html(
-      '<span class="text-danger"><i class="fa fa-times"></i> ' + escapeHtml(message) + '</span>');
+    row.addClass('video-failed').children('span').last().html(
+      '<span class="text-danger"><i class="fa fa-times"></i> ' + escapeHtml(message) + '</span> '
+      + '<button type="button" class="btn btn-sm btn-outline-primary ml-1" onclick="retryVideo(\'' + item.itemId + '\');">'
+        + '<i class="fa fa-refresh"></i> Retry</button>'
+      + '<button type="button" class="btn btn-sm btn-outline-danger ml-1" title="Remove" aria-label="Remove" onclick="removeFailedVideo(\'' + item.itemId + '\');">'
+        + '<i class="fa fa-trash"></i></button>');
   }
 
   function finish(data) {
     if (isBookFileSaved(data)) {
       storedName = data.storedFileName || file.name;
-      // A failed row of the same video is no longer needed
-      row.siblings('.video-failed').filter(function() { return $(this).data('key') === item.key; }).remove();
       row.find('span:first').text(storedName + ' (' + (file.size / (1024 * 1024)).toFixed(1) + ' MB)');
-      row.find('span:last').html(
+      row.children('span').last().html(
         '<span class="text-success"><i class="fa fa-check"></i></span> '
         + '<button class="btn btn-sm btn-outline-danger ml-1" onclick="deleteVideo(' + item.lessonIndex + ',\'' + escapeHtml(storedName) + '\',\'' + item.itemId + '\');">'
           + '<i class="fa fa-trash"></i></button>'
@@ -2326,20 +2383,21 @@ function uploadSingleVideo(item, onDone) {
     } else {
       showFailed(data.message || 'Failed');
     }
-    row.data('key', item.key);
     updateVideoCount(item.lessonIndex);
     onDone(storedName);
   }
 
-  if (file.size > BOOK_PIECE_SIZE) {
+  function sendBigVideo() {
+    var isRetry = item.sentPieces.count > 0;
     sendInPieces(file, function(sent) {
-      row.find('span:last').text('Uploading ' + Math.floor(sent * 100 / file.size) + '%');
+      row.children('span').last().text('Uploading ' + Math.floor(sent * 100 / file.size) + '%');
     }, function(data) {
       if (!isBookFileSaved(data)) {
         finish(data);
         return;
       }
-      postBookFile('finish-video', {
+      row.children('span').last().text('Saving...');
+      sendBookFile('finish-video', {
         sessionId: item.sessionId,
         courseCode: item.courseCode,
         courseName: item.courseName,
@@ -2348,10 +2406,24 @@ function uploadSingleVideo(item, onDone) {
         uploadId: data.uploadId,
         size: file.size,
         fileName: file.name
-      }, finish);
-    });
+      }, function(answer) {
+        if (answer.sendAgain) {
+          // The server does not have the pieces any more
+          item.sentPieces = {};
+          if (isRetry) {
+            sendBigVideo();
+            return;
+          }
+        }
+        finish(answer);
+      });
+    }, item.sentPieces);
+  }
+
+  if (file.size > BOOK_PIECE_SIZE) {
+    sendBigVideo();
   } else {
-    postBookFile('upload-video', {
+    sendBookFile('upload-video', {
       file: file,
       sessionId: item.sessionId,
       courseCode: item.courseCode,
@@ -2387,36 +2459,50 @@ function postBookFile(action, fields, onAnswer) {
   });
 }
 
+// The same, but a short break in the connection should not cost the whole file
+function sendBookFile(action, fields, onAnswer, triesLeft) {
+  var tries = triesLeft || BOOK_FILE_TRIES;
+  postBookFile(action, fields, function(data) {
+    if ((data.tryAgain || data.httpStatus === 0 || data.httpStatus >= 500) && tries > 1) {
+      setTimeout(function() { sendBookFile(action, fields, onAnswer, tries - 1); }, 3000);
+    } else {
+      onAnswer(data);
+    }
+  });
+}
+
 // Cloudflare refuses a request above 100 MB, so a big file is sent as several requests, one after the other.
 // The answer has the uploadId, with which the server puts the pieces together.
-function sendInPieces(file, onProgress, onAnswer) {
-  var uploadId = Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+// With the same sentPieces object, a second call sends only the pieces that are still missing.
+function sendInPieces(file, onProgress, onAnswer, sentPieces) {
+  var sent = sentPieces || {};
+  sent.uploadId = sent.uploadId || Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+  sent.count = sent.count || 0;
 
-  function sendPiece(piece, triesLeft) {
+  function sendPiece() {
+    var piece = sent.count;
     var from = piece * BOOK_PIECE_SIZE;
     onProgress(Math.min(from, file.size));
     if (from >= file.size) {
-      onAnswer({status: 'SUCCESS', uploadId: uploadId});
+      onAnswer({status: 'SUCCESS', uploadId: sent.uploadId});
       return;
     }
-    postBookFile('upload-piece', {
+    sendBookFile('upload-piece', {
       file: file.slice(from, from + BOOK_PIECE_SIZE),
-      uploadId: uploadId,
+      uploadId: sent.uploadId,
       size: file.size,
       piece: piece
     }, function(data) {
       if (isBookFileSaved(data)) {
-        sendPiece(piece + 1, BOOK_PIECE_TRIES);
-      } else if ((data.httpStatus === 0 || data.httpStatus >= 500) && triesLeft > 1) {
-        // A short break in the connection should not cost the whole file
-        setTimeout(function() { sendPiece(piece, triesLeft - 1); }, 3000);
+        sent.count++;
+        sendPiece();
       } else {
         onAnswer(data);
       }
     });
   }
 
-  sendPiece(0, BOOK_PIECE_TRIES);
+  sendPiece();
 }
 
 function deleteVideo(lessonIndex, fileName, itemId) {
