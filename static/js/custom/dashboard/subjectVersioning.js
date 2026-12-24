@@ -39,6 +39,7 @@
 	}
 
 	var baseSubjectsById = {};
+	var baseSubjectsRequest = 0;
 
 	function computeNextVersionCode(code) {
 		var value = (code || "").trim();
@@ -75,8 +76,11 @@
 	function loadBaseSubjects() {
 		var standardId = toInt($("#versionStandardId").val());
 		var courseProId = toInt($("#versionCourseProId").val());
+		var request = ++baseSubjectsRequest;
+		// The subject of the previous grade must not stay selected or filled in
+		renderBaseSubjects($("#versionSourceSubjectId"), []);
+		onSelectBaseSubject();
 		if (!standardId || !courseProId) {
-			renderBaseSubjects($("#versionSourceSubjectId"), []);
 			return;
 		}
 
@@ -85,6 +89,10 @@
 			url: apiUrl("subject-version/base-subjects"),
 			data: { standardId: standardId, courseProId: courseProId },
 			success: function (data) {
+				// A slower reply for a grade that is no longer selected
+				if (request !== baseSubjectsRequest) {
+					return;
+				}
 				var list = [];
 				try {
 					list = typeof data === "string" ? JSON.parse(data) : data;
@@ -93,43 +101,18 @@
 				}
 				renderBaseSubjects($("#versionSourceSubjectId"), list);
 			},
-			error: function () {
-				renderBaseSubjects($("#versionSourceSubjectId"), []);
-			},
 		});
 	}
 
 	function onSelectBaseSubject() {
 		var baseSubjectId = toInt($("#versionSourceSubjectId").val());
-		if (!baseSubjectId) {
-			$("#versionPid").val("");
-			$("#versionCourseId").val("");
-			$("#versionSubjectCode").val("");
-			$("#versionFullTimeCourseId").val("");
-			$("#versionSubjectName").val("");
-			return;
-		}
-		$("#versionPid").val(baseSubjectId);
-
-		var base = baseSubjectsById[baseSubjectId];
-		if (base) {
-			if (base.pid) {
-				$("#versionPid").val(base.pid);
-			}
-			if (base.courseId) {
-				$("#versionCourseId").val(base.courseId);
-			}
-			if (base.fullTimeCourseId) {
-				$("#versionFullTimeCourseId").val(base.fullTimeCourseId);
-			}
-			if (base.subjectName) {
-				$("#versionSubjectName").val(base.subjectName);
-			}
-			var nextCode = computeNextVersionCode(base.subjectCode);
-			if (nextCode) {
-				$("#versionSubjectCode").val(nextCode);
-			}
-		}
+		// Empty when the subject has no value, so nothing of the previous subject is left
+		var base = baseSubjectsById[baseSubjectId] || {};
+		$("#versionPid").val(base.pid || baseSubjectId || "");
+		$("#versionCourseId").val(base.courseId || "");
+		$("#versionFullTimeCourseId").val(base.fullTimeCourseId || "");
+		$("#versionSubjectName").val(base.subjectName || "");
+		$("#versionSubjectCode").val(computeNextVersionCode(base.subjectCode));
 	}
 
 	var VERSION_PAGE_SIZE = 5;
@@ -137,7 +120,7 @@
 	var versionPage = 0;
 
 	function versionTableMessage(text) {
-		$("#subjectVersionTable tbody").html($("<tr>").append($("<td colspan='6' class='text-center'>").text(text)));
+		$("#subjectVersionTable tbody").html($("<tr>").append($("<td colspan='7' class='text-center'>").text(text)));
 		$("#subjectVersionPager").hide();
 	}
 
@@ -153,7 +136,7 @@
 		createdVersions.slice(start, end).forEach(function (item) {
 			var grade = $("#versionStandardId option[value='" + toInt(item.standardId) + "']").text().trim();
 			var row = $("<tr>");
-			[item.subjectName, grade, item.previousSubjectCode, item.subjectCode, item.fullTimeCourseId, item.createdDate]
+			[item.subjectName, grade, item.previousSubjectCode, item.subjectCode, item.fullTimeCourseId, item.createdBy, item.createdDate]
 				.forEach(function (value) {
 					row.append($("<td>").text(value || "-"));
 				});
@@ -199,8 +182,6 @@
 
 	/** The old subject is gone from the dropdown now, so start again with the same grade. */
 	function refreshAfterCreate() {
-		$("#versionSourceSubjectId").val("0");
-		onSelectBaseSubject();
 		loadBaseSubjects();
 		selectToday();
 		loadVersions();

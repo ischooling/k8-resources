@@ -1874,6 +1874,8 @@ function getRequestForServerDownMessageMarquee(id) {
 	        				showMessage(true, stringMessage[1]);
 	        				//tabActiveStatus(3);
 	        			}
+	        		} else if(htmlContent.charAt(0) == "{" && JSON.parse(htmlContent).statusCode != "1"){
+	        			showMessage(true, JSON.parse(htmlContent).message || 'Courses could not be updated. Please try again.');
 	        		} else {
 	        			showMessage(false, 'Courses updated successfully');
 	        			$('#assignSubjectsTeacher').modal('hide');

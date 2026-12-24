@@ -67,9 +67,14 @@ function callCourseProviderList(formId, elementId) {
 	});
 }
 
-function callCategoryNameList(formId, value) {
+function callCategoryNameList(formId) {
 	resetDropdown($('#studentFilter #categoryName'), 'Select Category Name');
+	var value = $('#' + formId + ' #gradeDropDown').val();
 	var requestExtra = $("#lmsPlatform").val();
+	// "Select Grade" or "Select LMS Platform" is chosen: there is nothing to ask for
+	if (!value || value === '0' || !requestExtra) {
+		return;
+	}
 	$.ajax({
 		type : "POST",
 		contentType : "application/json",

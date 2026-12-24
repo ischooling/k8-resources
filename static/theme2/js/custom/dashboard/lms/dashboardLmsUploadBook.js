@@ -580,7 +580,7 @@ function openChangeThumbnailModal(book) {
               + '<div id="changeThumbEmpty" class="text-muted">No picture chosen</div></div>'
           + '</div>'
           + '<input type="file" id="changeThumbInput" class="mt-3" accept="image/jpeg,image/png">'
-          + '<div class="text-muted" style="font-size:11px;">JPG or PNG, up to 10 MB</div>'
+          + '<div class="text-muted" style="font-size:11px;">JPG or PNG</div>'
           + '<div class="alert alert-warning mt-3 mb-0">This changes the picture on every site that uses this book, including live. The old picture is kept as a backup.</div>'
           + '<div id="changeThumbError" class="text-danger mt-2"></div>'
         + '</div>'
@@ -607,26 +607,15 @@ function openChangeThumbnailModal(book) {
       $('#changeThumbError').text(message);
       button.prop('disabled', false).text('Change Thumbnail');
     };
-    var formData = new FormData();
-    formData.append('file', file, file.name);
-    formData.append('courseCode', book.courseCode);
-    formData.append('courseName', book.courseName);
-    $.ajax({
-      url: getBookUploadApiUrl('replace-uploaded-thumbnail'),
-      type: 'POST',
-      data: formData,
-      processData: false,
-      contentType: false,
-      success: function(data) {
-        if (data.status === 'Success' || data.status === 'SUCCESS') {
-          $('#changeThumbModal').modal('hide');
-          showMessage(false, 'Thumbnail changed for ' + book.courseCode);
-        } else {
-          failed(data.message || 'Could not change the thumbnail');
-        }
-      },
-      error: function() {
-        failed('Could not change the thumbnail. Please try again.');
+    postThumbnail('replace-uploaded-thumbnail', file, {
+      courseCode: book.courseCode,
+      courseName: book.courseName
+    }, function(data) {
+      if (isBookFileSaved(data)) {
+        $('#changeThumbModal').modal('hide');
+        showMessage(false, 'Thumbnail changed for ' + book.courseCode);
+      } else {
+        failed(data.httpStatus === undefined && data.message || 'Could not change the thumbnail. Please try again.');
       }
     });
   });
@@ -634,10 +623,7 @@ function openChangeThumbnailModal(book) {
 }
 
 function thumbnailFileError(file) {
-  if (file.type !== 'image/jpeg' && file.type !== 'image/png') {
-    return 'Please choose a JPG or PNG image';
-  }
-  return file.size > 10 * 1024 * 1024 ? 'The thumbnail must be 10 MB or smaller' : '';
+  return file.type !== 'image/jpeg' && file.type !== 'image/png' ? 'Please choose a JPG or PNG image' : '';
 }
 
 function applyUploadResultToState(result) {
@@ -1169,44 +1155,81 @@ function useWholeBookFolder(files, accepted) {
   });
 }
 
+// The same number as BookUploadDraftFileService.PIECE_SIZE
+var BOOK_PIECE_SIZE = 28 * 1024 * 1024;
+var BOOK_PIECE_TRIES = 3;
+
 function uploadPdfFile(file, folderFiles, parts) {
   if (!file.name.toLowerCase().endsWith('.pdf')) {
     showMessage(true, 'Please upload a PDF file.');
     return;
   }
+  var pdfs = (parts || [{pdf: file}]).map(function(part) { return part.pdf; });
+  var size = pdfs.reduce(function(sum, pdf) { return sum + pdf.size; }, 0);
 
   $('#pdfDropZone').hide();
   $('#pdfUploadProgress').show();
   $('#pdfProgressBar').css('width', '10%');
 
   var formData = new FormData();
-  var size = 0;
-  (parts || [{pdf: file}]).forEach(function(part) {
-    size += part.pdf.size;
-    formData.append('file', part.pdf, part.pdf.name);
+  (parts || []).forEach(function(part) {
     if (part.pageTxt) formData.append('pageTxt', part.pageTxt, part.pageTxt.name);
   });
   $('#pdfUploadStatus').text('Uploading PDF (' + (size / (1024 * 1024)).toFixed(1) + ' MB)...');
   formData.append('courseCode', bookUploadState.courseCode);
   formData.append('courseName', bookUploadState.courseName);
 
+  if (size <= BOOK_PIECE_SIZE) {
+    pdfs.forEach(function(pdf) { formData.append('file', pdf, pdf.name); });
+    processPdf(formData, folderFiles);
+    return;
+  }
+  // When Step 2 is built again, this upload is no longer followed
+  var progressBox = $('#pdfUploadProgress')[0];
+  var sentBefore = 0;
+  function sendNextPdf(index) {
+    if (index === pdfs.length) {
+      processPdf(formData, folderFiles);
+      return;
+    }
+    sendInPieces(pdfs[index], function(sent) {
+      if (document.contains(progressBox)) showPdfSent(sentBefore + sent, size);
+    }, function(data) {
+      if (!document.contains(progressBox)) return;
+      if (!isBookFileSaved(data)) {
+        showPdfUploadError('Upload failed: ' + (data.message || 'Unknown error'));
+        return;
+      }
+      formData.append('uploadId', data.uploadId);
+      formData.append('size', pdfs[index].size);
+      sentBefore += pdfs[index].size;
+      sendNextPdf(index + 1);
+    });
+  }
+  sendNextPdf(0);
+}
+
+function showPdfSent(sent, size) {
+  var pct = Math.round((sent / size) * 50);
+  $('#pdfProgressBar').css('width', pct + '%');
+  if (pct >= 50) {
+    $('#pdfUploadStatus').text('PDF sent. Starting to convert the pages...');
+  }
+}
+
+function processPdf(formData, folderFiles) {
+  var inPieces = formData.has('uploadId');
   $.ajax({
     url: getBookUploadApiUrl('process-pdf'),
     type: 'POST',
     data: formData,
     processData: false,
     contentType: false,
-    timeout: 600000,
+    timeout: 1800000,
     xhr: function() {
       var xhr = new window.XMLHttpRequest();
       xhr.upload.addEventListener('progress', function(e) {
-        if (e.lengthComputable) {
-          var pct = Math.round((e.loaded / e.total) * 50);
-          $('#pdfProgressBar').css('width', pct + '%');
-          if (pct >= 50) {
-            $('#pdfUploadStatus').text('PDF sent. Starting to convert the pages...');
-          }
-        }
+        if (e.lengthComputable && !inPieces) showPdfSent(e.loaded, e.total);
       });
       return xhr;
     },
@@ -1225,12 +1248,15 @@ function uploadPdfFile(file, folderFiles, parts) {
           return $('#pdfUploadProgress').data('job') === data.sessionId;
         },
         onProgress: function(progress) {
+          // A PDF that was sent in pieces is still being read
+          if (!data.totalPages && !progress.totalPages) return;
+          data.totalPages = data.totalPages || progress.totalPages;
           var pagesDone = progress.pagesDone || 0;
           $('#pdfProgressBar').css('width', (50 + Math.round(pagesDone / data.totalPages * 50)) + '%');
           $('#pdfUploadStatus').text('Converting pages: ' + pagesDone + ' of ' + data.totalPages + ' done');
         },
-        onSuccess: function() {
-          showProcessedPdf(data, folderFiles);
+        onSuccess: function(done) {
+          showProcessedPdf($.extend({}, done, data), folderFiles);
         },
         onError: function(message) {
           showPdfUploadError('Failed: ' + message);
@@ -1249,7 +1275,7 @@ function waitForBookUploadJob(options) {
   // Long enough to wait for another book, as the server converts one book at a time
   var STUCK_AFTER_MS = 10 * 60 * 1000;
   var failedCalls = 0;
-  var lastPagesDone = -1;
+  var lastSign = -1;
   var lastChange = Date.now();
 
   function ask() {
@@ -1269,8 +1295,10 @@ function waitForBookUploadJob(options) {
         } else if (data.status !== 'PROCESSING') {
           options.onError(data.message || 'Unknown error', data);
         } else {
-          if (data.pagesDone !== undefined && data.pagesDone !== lastPagesDone) {
-            lastPagesDone = data.pagesDone;
+          // The server says when it was stopped itself, so a big book may take as long as it needs
+          var sign = data.seconds !== undefined ? data.seconds : data.pagesDone;
+          if (sign !== undefined && sign !== lastSign) {
+            lastSign = sign;
             lastChange = Date.now();
           }
           if (Date.now() - lastChange > STUCK_AFTER_MS) {
@@ -1453,7 +1481,7 @@ function thumbnailCardHtml(caption) {
       + '<input type="file" id="bookThumbInput" accept="image/jpeg,image/png" style="display:none;" onchange="uploadCustomThumbnail(this);">'
       + '<button type="button" id="bookThumbBtn" class="btn btn-sm btn-outline-primary" onclick="$(\'#bookThumbInput\').click();">'
         + '<i class="fa fa-upload"></i> Upload Custom Thumbnail</button>'
-      + '<div class="text-muted mt-1" style="font-size:11px;">JPG or PNG, up to 10 MB</div>'
+      + '<div class="text-muted mt-1" style="font-size:11px;">JPG or PNG</div>'
     + '</div></div>';
 }
 
@@ -1467,37 +1495,36 @@ function uploadCustomThumbnail(input) {
     return;
   }
 
-  var formData = new FormData();
-  formData.append('file', file, file.name);
-  formData.append('sessionId', bookUploadState.sessionId);
-  formData.append('courseCode', bookUploadState.courseCode);
-  formData.append('courseName', bookUploadState.courseName);
-
   // Next waits too, so the book cannot be uploaded with the old thumbnail
   var buttons = $('#bookThumbBtn, #step2NextBtn').prop('disabled', true);
   $('#bookThumbCaption').text('Uploading...');
-  $.ajax({
-    url: getBookUploadApiUrl('upload-thumbnail'),
-    type: 'POST',
-    data: formData,
-    processData: false,
-    contentType: false,
-    success: function(data) {
-      if (data.status === 'Success' || data.status === 'SUCCESS') {
-        $('#bookThumbImg').attr('src', getThumbnailUrl());
-        $('#bookThumbCaption').text('Custom thumbnail');
-        showMessage(false, 'Thumbnail updated');
-      } else {
-        $('#bookThumbCaption').text('Thumbnail not changed');
-        showMessage(true, data.message || 'Could not upload the thumbnail');
-      }
-    },
-    error: function() {
+  postThumbnail('upload-thumbnail', file, {
+    sessionId: bookUploadState.sessionId,
+    courseCode: bookUploadState.courseCode,
+    courseName: bookUploadState.courseName
+  }, function(data) {
+    if (isBookFileSaved(data)) {
+      $('#bookThumbImg').attr('src', getThumbnailUrl());
+      $('#bookThumbCaption').text('Custom thumbnail');
+      showMessage(false, 'Thumbnail updated');
+    } else {
       $('#bookThumbCaption').text('Thumbnail not changed');
-      showMessage(true, 'Could not upload the thumbnail. Please try again.');
-    },
-    complete: function() {
-      buttons.prop('disabled', false);
+      showMessage(true, data.httpStatus === undefined && data.message || 'Could not upload the thumbnail. Please try again.');
+    }
+    buttons.prop('disabled', false);
+  });
+}
+
+function postThumbnail(action, file, fields, onAnswer) {
+  if (file.size <= BOOK_PIECE_SIZE) {
+    postBookFile(action, $.extend({file: file}, fields), onAnswer);
+    return;
+  }
+  sendInPieces(file, $.noop, function(data) {
+    if (isBookFileSaved(data)) {
+      postBookFile(action, $.extend({uploadId: data.uploadId, size: file.size}, fields), onAnswer);
+    } else {
+      onAnswer(data);
     }
   });
 }
@@ -2285,48 +2312,111 @@ function uploadSingleVideo(item, onDone) {
       '<span class="text-danger"><i class="fa fa-times"></i> ' + escapeHtml(message) + '</span>');
   }
 
-  var formData = new FormData();
-  formData.append('file', file, file.name);
-  formData.append('sessionId', item.sessionId);
-  formData.append('courseCode', item.courseCode);
-  formData.append('courseName', item.courseName);
-  formData.append('lessonFolder', item.folderName);
-  formData.append('videoNumber', item.number);
+  function finish(data) {
+    if (isBookFileSaved(data)) {
+      storedName = data.storedFileName || file.name;
+      // A failed row of the same video is no longer needed
+      row.siblings('.video-failed').filter(function() { return $(this).data('key') === item.key; }).remove();
+      row.find('span:first').text(storedName + ' (' + (file.size / (1024 * 1024)).toFixed(1) + ' MB)');
+      row.find('span:last').html(
+        '<span class="text-success"><i class="fa fa-check"></i></span> '
+        + '<button class="btn btn-sm btn-outline-danger ml-1" onclick="deleteVideo(' + item.lessonIndex + ',\'' + escapeHtml(storedName) + '\',\'' + item.itemId + '\');">'
+          + '<i class="fa fa-trash"></i></button>'
+      );
+    } else {
+      showFailed(data.message || 'Failed');
+    }
+    row.data('key', item.key);
+    updateVideoCount(item.lessonIndex);
+    onDone(storedName);
+  }
 
+  if (file.size > BOOK_PIECE_SIZE) {
+    sendInPieces(file, function(sent) {
+      row.find('span:last').text('Uploading ' + Math.floor(sent * 100 / file.size) + '%');
+    }, function(data) {
+      if (!isBookFileSaved(data)) {
+        finish(data);
+        return;
+      }
+      postBookFile('finish-video', {
+        sessionId: item.sessionId,
+        courseCode: item.courseCode,
+        courseName: item.courseName,
+        lessonFolder: item.folderName,
+        videoNumber: item.number,
+        uploadId: data.uploadId,
+        size: file.size,
+        fileName: file.name
+      }, finish);
+    });
+  } else {
+    postBookFile('upload-video', {
+      file: file,
+      sessionId: item.sessionId,
+      courseCode: item.courseCode,
+      courseName: item.courseName,
+      lessonFolder: item.folderName,
+      videoNumber: item.number
+    }, finish);
+  }
+}
+
+function isBookFileSaved(data) {
+  return data.status === 'Success' || data.status === 'SUCCESS';
+}
+
+// onAnswer always gets an answer; httpStatus is only there when the request itself failed
+function postBookFile(action, fields, onAnswer) {
+  var formData = new FormData();
+  Object.keys(fields).forEach(function(name) { formData.append(name, fields[name]); });
   $.ajax({
-    url: getBookUploadApiUrl('upload-video'),
+    url: getBookUploadApiUrl(action),
     type: 'POST',
-    // The row shows its own progress
+    // Every upload shows its own progress
     global: false,
     data: formData,
     processData: false,
     contentType: false,
     // They share the connection, so each one takes longer
     timeout: 1800000,
-    success: function(data) {
-      if (data.status === 'Success' || data.status === 'SUCCESS') {
-        storedName = data.storedFileName || file.name;
-        // A failed row of the same video is no longer needed
-        row.siblings('.video-failed').filter(function() { return $(this).data('key') === item.key; }).remove();
-        row.find('span:first').text(storedName + ' (' + (file.size / (1024 * 1024)).toFixed(1) + ' MB)');
-        row.find('span:last').html(
-          '<span class="text-success"><i class="fa fa-check"></i></span> '
-          + '<button class="btn btn-sm btn-outline-danger ml-1" onclick="deleteVideo(' + item.lessonIndex + ',\'' + escapeHtml(storedName) + '\',\'' + item.itemId + '\');">'
-            + '<i class="fa fa-trash"></i></button>'
-        );
-      } else {
-        showFailed(data.message || 'Failed');
-      }
-    },
+    success: onAnswer,
     error: function(xhr) {
-      showFailed(xhr.status === 413 ? 'Too big for the server' : 'Error');
-    },
-    complete: function() {
-      row.data('key', item.key);
-      updateVideoCount(item.lessonIndex);
-      onDone(storedName);
+      onAnswer({httpStatus: xhr.status, message: xhr.status === 413 ? 'Too big for the server' : 'Error'});
     }
   });
+}
+
+// Cloudflare refuses a request above 100 MB, so a big file is sent as several requests, one after the other.
+// The answer has the uploadId, with which the server puts the pieces together.
+function sendInPieces(file, onProgress, onAnswer) {
+  var uploadId = Date.now().toString(36) + Math.random().toString(36).slice(2, 12);
+
+  function sendPiece(piece, triesLeft) {
+    var from = piece * BOOK_PIECE_SIZE;
+    onProgress(Math.min(from, file.size));
+    if (from >= file.size) {
+      onAnswer({status: 'SUCCESS', uploadId: uploadId});
+      return;
+    }
+    postBookFile('upload-piece', {
+      file: file.slice(from, from + BOOK_PIECE_SIZE),
+      uploadId: uploadId,
+      size: file.size,
+      piece: piece
+    }, function(data) {
+      if (isBookFileSaved(data)) {
+        sendPiece(piece + 1, BOOK_PIECE_TRIES);
+      } else if ((data.httpStatus === 0 || data.httpStatus >= 500) && triesLeft > 1) {
+        // A short break in the connection should not cost the whole file
+        setTimeout(function() { sendPiece(piece, triesLeft - 1); }, 3000);
+      } else {
+        onAnswer(data);
+      }
+    });
+  }
+
+  sendPiece(0, BOOK_PIECE_TRIES);
 }
 
 function deleteVideo(lessonIndex, fileName, itemId) {
@@ -2394,7 +2484,7 @@ function buildStep5() {
       if (data.status === 'SUCCESS') {
         renderPreviewContent(data);
         $('#confirmUploadBtn').prop('disabled', false);
-        checkStoredUploadResultForCurrentCourse();
+        resumeLmsUpload();
       } else {
         $('#previewContent').html('<div class="alert alert-danger">Failed to load preview: ' + (data.message || '') + '</div>');
       }
@@ -2517,6 +2607,7 @@ function renderDomainCopyProgress(data) {
 }
 
 function handleUploadResponse(data) {
+  $('#lmsUploadProgress, #previewContent > .upload-error').remove();
   bookUploadState.uploadDone = String(data.status).toUpperCase() === 'SUCCESS';
   updateWizardStepsBar();
   var isFullSuccess = data.status === 'Success' || data.status === 'SUCCESS';
@@ -2531,7 +2622,7 @@ function handleUploadResponse(data) {
       '<div class="alert ' + alertClass + ' text-center">'
         + '<i class="fa ' + icon + '" style="font-size:48px;"></i>'
         + '<h4 class="mt-2">' + title + '</h4>'
-        + '<p>' + (data.message || '') + '</p>'
+        + '<p>' + escapeHtml(data.message || '') + '</p>'
       + '</div>'
       + renderDomainCopyProgress(data)
     );
@@ -2550,16 +2641,18 @@ function handleUploadResponse(data) {
 
   if (data.status === 'VALIDATION_FAILED') {
     $('#previewContent').prepend(
-      '<div class="alert alert-warning">'
-        + '<i class="fa fa-exclamation-triangle"></i> <b>Validation Failed:</b> ' + (data.message || '')
+      '<div class="alert alert-warning upload-error">'
+        + '<i class="fa fa-exclamation-triangle"></i> <b>Validation Failed:</b> ' + escapeHtml(data.message || '')
       + '</div>'
     );
   } else {
     $('#previewContent').prepend(
-      '<div class="alert alert-danger"><i class="fa fa-times-circle"></i> ' + (data.message || 'Upload failed') + '</div>'
+      '<div class="alert alert-danger upload-error"><i class="fa fa-times-circle"></i> ' + escapeHtml(data.message || 'Upload failed') + '</div>'
     );
   }
   $('#confirmUploadBtn').prop('disabled', false).html('<i class="fa fa-cloud-upload"></i> Retry Upload');
+  $('#retryDomainCopyBtn').prop('disabled', false)
+    .html('<i class="fa fa-refresh"></i> Retry Failed Domain Copies (2 &amp; 5)');
   loadBookUploadResultsList();
 }
 
@@ -2570,27 +2663,13 @@ function retryDomainCopy() {
   }
   $('#retryDomainCopyBtn').prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Retrying...');
 
-  $.ajax({
-    url: getBookUploadApiUrl('retry-domain-copy'),
-    type: 'POST',
-    contentType: APPLICATION_JSON_VALUE,
-    timeout: 300000,
-    data: JSON.stringify({
-      sourceCourseId: bookUploadState.sourceCourseId,
-      domain2CourseId: bookUploadState.domain2CourseId,
-      sessionId: bookUploadState.sessionId,
-      courseCode: bookUploadState.courseCode,
-      courseName: bookUploadState.courseName,
-      domainId: bookUploadState.domainId
-    }),
-    success: function(data) {
-      handleUploadResponse(data);
-    },
-    error: function() {
-      showMessage(true, 'Domain copy retry failed.');
-      $('#retryDomainCopyBtn').prop('disabled', false)
-        .html('<i class="fa fa-refresh"></i> Retry Failed Domain Copies (2 &amp; 5)');
-    }
+  startLmsUpload('retry-domain-copy', {
+    sourceCourseId: bookUploadState.sourceCourseId,
+    domain2CourseId: bookUploadState.domain2CourseId,
+    sessionId: bookUploadState.sessionId,
+    courseCode: bookUploadState.courseCode,
+    courseName: bookUploadState.courseName,
+    domainId: bookUploadState.domainId
   });
 }
 
@@ -2600,28 +2679,111 @@ function confirmUpload() {
 }
 
 function confirmUploadFinal() {
-  $('#confirmUploadBtn').prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Uploading...');
+  startLmsUpload('confirm-upload', {
+    sessionId: bookUploadState.sessionId,
+    courseCode: bookUploadState.courseCode,
+    courseName: bookUploadState.courseName,
+    domainid: bookUploadState.domainId,
+    resourceUpload: $('#optResourceUpload').is(':checked')
+  });
+}
 
+// In the order of the server, which tells the key of the step it is at
+var LMS_UPLOAD_STEPS = [
+  {key: 'FILES', label: 'Preparing the book files'},
+  {key: 'CHECK', label: 'Checking the book'},
+  {key: 'LESSONS', label: 'Saving the course, lessons and videos'},
+  {key: 'PAGES', label: 'Uploading the page images'},
+  {key: 'COPY', label: 'Copying the course to Domain 2 and 5'}
+];
+
+// The server answers at once and uploads in the background. Starting a course that is being uploaded
+// already does not upload it twice: the server answers with the upload that is running.
+function startLmsUpload(path, request) {
+  $('#confirmUploadBtn').prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Uploading...');
   $.ajax({
-    url: getBookUploadApiUrl('confirm-upload'),
+    url: getBookUploadApiUrl(path),
     type: 'POST',
     contentType: APPLICATION_JSON_VALUE,
-    timeout: 600000,
-    data: JSON.stringify({
-      sessionId: bookUploadState.sessionId,
-      courseCode: bookUploadState.courseCode,
-      courseName: bookUploadState.courseName,
-      domainid: bookUploadState.domainId,
-      resourceUpload: $('#optResourceUpload').is(':checked')
-    }),
+    timeout: 60000,
+    data: JSON.stringify(request),
     success: function(data) {
-      handleUploadResponse(data);
+      if (data.status === 'PROCESSING') {
+        followLmsUpload(data);
+      } else {
+        handleUploadResponse(data);
+      }
     },
     error: function() {
-      showMessage(true, 'Upload failed. Please try again.');
-      $('#confirmUploadBtn').prop('disabled', false).html('<i class="fa fa-cloud-upload"></i> Retry Upload');
+      handleUploadResponse({status: 'FAILED', message: 'The server did not answer. Please try again.'});
     }
   });
+}
+
+// Shows the status of an upload that is running, also after the page was left or loaded again
+function resumeLmsUpload() {
+  var courseCode = bookUploadState.courseCode;
+  $.ajax({
+    url: getBookUploadApiUrl('job-status'),
+    type: 'GET',
+    global: false,
+    cache: false,
+    data: {sessionId: bookUploadState.sessionId, courseCode: courseCode, job: 'upload'},
+    success: function(data) {
+      if (bookUploadState.courseCode !== courseCode || $('#lmsUploadProgress').length) return;
+      if (data.status === 'PROCESSING') {
+        followLmsUpload(data);
+      } else {
+        checkStoredUploadResultForCurrentCourse();
+      }
+    },
+    error: checkStoredUploadResultForCurrentCourse
+  });
+}
+
+function followLmsUpload(started) {
+  var selectedCourse = bookUploadState.courseCode;
+  $('#lmsUploadProgress, #previewContent > .upload-error').remove();
+  var box = $('<div id="lmsUploadProgress" class="alert alert-info" role="status"></div>');
+  $('#previewContent').prepend(box);
+  $('#confirmUploadBtn').prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Uploading...');
+  renderLmsUploadProgress(box, started);
+
+  waitForBookUploadJob({
+    job: 'upload',
+    sessionId: bookUploadState.sessionId || '',
+    courseCode: started.courseCode,
+    isWanted: function() {
+      return $.contains(document, box[0]) && bookUploadState.courseCode === selectedCourse;
+    },
+    onProgress: function(data) {
+      renderLmsUploadProgress(box, data);
+    },
+    onSuccess: handleUploadResponse,
+    onError: function(message, data) {
+      handleUploadResponse(data.status && data.status !== 'PROCESSING' ? data : {
+        status: 'FAILED',
+        message: 'The server is not answering. The upload may still be running: open Step 5 again to see its status.'
+      });
+    }
+  });
+}
+
+function renderLmsUploadProgress(box, data) {
+  var keys = LMS_UPLOAD_STEPS.map(function(step) { return step.key; });
+  var current = Math.max(0, keys.indexOf(data.step));
+  var seconds = data.seconds || 0;
+  var html = '<div class="d-flex justify-content-between mb-2">'
+    + '<b>Uploading to the LMS: step ' + (current + 1) + ' of ' + keys.length + '</b>'
+    + '<span>' + Math.floor(seconds / 60) + ' min ' + (seconds % 60) + ' s</span></div>';
+  LMS_UPLOAD_STEPS.forEach(function(step, index) {
+    var icon = index < current ? 'fa-check-circle text-success'
+      : index === current ? 'fa-spinner fa-spin' : 'fa-circle-o text-muted';
+    html += '<div class="' + (index === current ? 'font-weight-bold' : '') + '">'
+      + '<i class="fa ' + icon + '" style="width:20px;"></i> ' + step.label + '</div>';
+  });
+  box.html(html + '<small class="d-block mt-2">The upload goes on when you close this page. '
+    + 'The result is shown in the list in Step 1.</small>');
 }
 
 function showAllPages() {
