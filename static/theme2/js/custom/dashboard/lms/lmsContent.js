@@ -170,8 +170,14 @@ function renderSubSingleEnrollmentInner(moduleId,valueCourse,enrollments){
     });
     return html;
 }
+// A failed lesson call used to be saved as the text "undefined", which broke every later open of the book.
+function hasSavedLessons(courseid){
+    var saved=localStorage.getItem('li'+courseid);
+    return saved!=null && saved!='undefined' && saved!='null';
+}
+
 function renderLessonsIndex(enrollmentid,courseid,lessonid){
-    if(localStorage.getItem('li'+courseid)!=null){
+    if(hasSavedLessons(courseid)){
         var lessons=JSON.parse(localStorage.getItem('li'+courseid));
         var html='';
         $.each(lessons, function(k, v) {
@@ -181,6 +187,10 @@ function renderLessonsIndex(enrollmentid,courseid,lessonid){
         chapaterBarPanel();
     }else{
         var data=updateLessonIndex(enrollmentid,courseid,lessonid);
+        if(!data || !data['lessons']){
+            localStorage.removeItem('li'+courseid);
+            return;
+        }
         localStorage.setItem('li'+courseid,JSON.stringify(data['lessons']));
         localStorage.setItem('mpn'+courseid,JSON.stringify(data['maxPageNumber']));
         localStorage.setItem('lessonidToStudy'+courseid,JSON.stringify(data['lessonidToStudy']));

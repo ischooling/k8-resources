@@ -28,6 +28,12 @@ function getContent(moduleId, pageNo, replaceDiv, extraParam){
 		$(".sub-subject-list").removeClass("show-subject");
 		const courseidAndLesssonid=extraParam.split('~');
 		var pdfUrl = '';
+		// Opening the dashboard in another tab clears the saved LMS details, so load them again when they are missing.
+		if(localStorage.getItem('lud')==null || localStorage.getItem('e')==null){
+			getSingleSignOnUrl(USER_ID,SCHOOL_ID);
+			prepareLmsStudentDetails(USER_ID);
+			updateEnrollments();
+		}
 		var objectBasedOnCourseid=getRequiredObjects(JSON.parse(localStorage.getItem('e')),'enrollmentid',courseidAndLesssonid[0]);
 		if(objectBasedOnCourseid.length>0){
 			var obejectBasedOnResourse=getRequiredObjects(objectBasedOnCourseid[0]['courseDetails'],'forThumb','N');
@@ -52,7 +58,12 @@ function getContent(moduleId, pageNo, replaceDiv, extraParam){
 			startPageNo=$('.chapter_to_study'+lessonidToStudy).attr('startPageNo');
 			allsessonid=$('.chapter_to_study'+lessonidToStudy).attr('allsessonid');
         }
-		if(pdfUrl!=''){
+		if(pdfUrl=='' || !hasSavedLessons(courseidAndLesssonid[1])){
+			$('.book-wrapper').html('<div class="text-center py-5"><h5 class="text-primary">This book could not be loaded.</h5><button type="button" class="btn btn-primary mt-2" id="retry-book">Try again</button></div>');
+			$('#retry-book').on('click', function(){
+				getContent(moduleId, pageNo, replaceDiv, extraParam);
+			});
+		}else{
 			if(localStorage.getItem('li'+courseidAndLesssonid[1])!=null){
                 var lessons=JSON.parse(localStorage.getItem('li'+courseidAndLesssonid[1]));
 				var endPage =localStorage.getItem('mpn'+courseidAndLesssonid[1]);
