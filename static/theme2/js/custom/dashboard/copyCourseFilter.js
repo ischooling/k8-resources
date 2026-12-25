@@ -92,7 +92,7 @@ function callCategoryNameList(formId) {
 				var dropdown = $('#studentFilter #categoryName');
 				dropdown.html('');
 				dropdown
-						.append('<option value="0">Select Category Name</option>');
+						.append('<option value="">Select Category Name</option>');
 				$.each(result, function(k, v) {
 					dropdown.append('<option value="' + v.key + '">'+ v.value + ' </option>');
 				});
@@ -116,6 +116,10 @@ function resetCourseSearchFilter(formId) {
 
 }
 
+function showCopyCourseTableMessage(message) {
+	$('#copyCourseTable tbody').html($('<tr>').append($('<td colspan="10" class="text-center">').text(message)));
+}
+
 function advanceCourseSearchFilter(formId) {
 	hideMessage('');
 	$
@@ -126,12 +130,13 @@ function advanceCourseSearchFilter(formId) {
 				data : JSON
 						.stringify(getCallRequestForAdvanceCourseSearchFilter(formId)),
 				dataType : 'json',
-				async : false,
 				success : function(data) {
+					$('#copyCourseTable tbody').html('');
 					if (data['status'] == '0' || data['status'] == '2') {
-						showMessage(true, stringMessage[1]);
+						// "FAILED" is the answer when nothing matches the filter
+						showCopyCourseTableMessage(data['message'] && data['message'] !== 'FAILED'
+								? data['message'] : 'No subjects found for this filter.');
 					} else {
-						$('#copyCourseTable tbody').html('');
 						console.log("Subject data",
 								data['subjectListB2CInfoDTO'])
 						if (data['subjectListB2CInfoDTO'].length > 0) {
@@ -177,9 +182,7 @@ function advanceCourseSearchFilter(formId) {
 																copyCourseTableTr);
 											});
 						} else {
-							copyCourseTableTr = '<tr colspan=8> No data available in table</tr>'
-							$('#copyCourseTable tbody').append(
-									copyCourseTableTr);
+							showCopyCourseTableMessage('No subjects found for this filter.');
 						}
 						var startDate = new Date();
 						startDate.setDate(startDate.getDate() + 1);
@@ -191,17 +194,17 @@ function advanceCourseSearchFilter(formId) {
 						});
 					}
 				},
-			});
-			$("#selectallrow").prop("checked", false);
-			$("#copyCourseTable  tbody .checkCopySubject").click(function(){
-				var total_check_boxes = $("#copyCourseTable  tbody .checkCopySubject").length;
-		        var total_checked_boxes = $("#copyCourseTable  tbody .checkCopySubject:checked").length;
-		        if (total_check_boxes === total_checked_boxes) {
-		        	$("#selectallrow").prop("checked", true);
-                }
-                else {
-                	$("#selectallrow").prop("checked", false);
-                }
+				error : function() {
+					showCopyCourseTableMessage('The subjects could not be loaded. Please try again.');
+				},
+				complete : function() {
+					$("#selectallrow").prop("checked", false);
+					$("#copyCourseTable  tbody .checkCopySubject").click(function(){
+						var total_check_boxes = $("#copyCourseTable  tbody .checkCopySubject").length;
+						var total_checked_boxes = $("#copyCourseTable  tbody .checkCopySubject:checked").length;
+						$("#selectallrow").prop("checked", total_check_boxes === total_checked_boxes);
+					});
+				}
 			});
 }
 

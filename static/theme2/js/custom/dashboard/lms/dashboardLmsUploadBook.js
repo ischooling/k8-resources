@@ -7,10 +7,7 @@ var bookUploadState = {
   lessons: [],
   domainId: 1,
   pdfUploaded: false,
-  lessonsSaved: false,
-  sourceCourseId: null,
-  domain2CourseId: null,
-  domain5CourseId: null
+  lessonsSaved: false
 };
 
 var bookUploadDraftSaveTimer = null;
@@ -20,18 +17,18 @@ var bookUploadDrafts = [];
 var bookUploadResultsCache = [];
 
 var BOOK_UPLOAD_STEP_LABELS = {
-  1: 'Course Info',
-  2: 'Upload PDF',
-  3: 'Define Lessons',
-  4: 'Lesson Videos',
-  5: 'Preview & Upload'
+  1: 'Course Details',
+  2: 'Book Files',
+  3: 'Lessons',
+  4: 'Videos',
+  5: 'Check and Upload'
 };
 
 var LESSON_TYPES = [
   {code: 'C', label: 'Cover'},
   {code: 'P', label: 'Preface'},
   {code: 'I', label: 'Table of Content'},
-  {code: 'H', label: 'Header'},
+  {code: 'H', label: 'Heading'},
   {code: 'L', label: 'Lesson'},
   {code: 'Q', label: 'Question & Answer'},
   {code: 'T', label: 'Test Paper'},
@@ -62,66 +59,249 @@ function getBookUploadApiUrl(endpoint) {
   return BASE_URL + API_VERSION + 'book-upload/' + endpoint;
 }
 
+// ===================== SMALL PARTS OF THE PAGE =====================
+
+var BOOK_UPLOAD_STATUS = {
+  SUCCESS: {label: 'Uploaded', color: 'success'},
+  PARTIAL_SUCCESS: {label: 'Not in every domain', color: 'warning'},
+  VALIDATION_FAILED: {label: 'Needs a correction', color: 'danger'},
+  FAILED: {label: 'Not uploaded', color: 'danger'}
+};
+
+// News that nobody has to act on. It goes away by itself.
+function showBookDone(text) {
+  $('.book-toast').remove();
+  var toast = $('<div class="book-toast" role="status"><i class="fa fa-check-circle" aria-hidden="true"></i><span></span></div>');
+  toast.children('span').text(text);
+  $('body').append(toast);
+  setTimeout(function() { toast.remove(); }, 5000);
+}
+
+// Stays until it is closed. showMessage() of the dashboard closes after 1.5 seconds, too soon to read what to do.
+function showBookError(text) {
+  bookUploadOnYes = null;
+  openBookPopup(text, '', 'fa-exclamation-triangle', true);
+}
+
+// The popup of the dashboard in the style of this page. Without a call it only has a Close button.
+function openBookPopup(text, call, icon, isDanger) {
+  var popup = $('#remarksresetDelete');
+  var state = popup.data('bs.modal');
+  if (state && state._isTransitioning && !state._isShown) {
+    // It is still closing after the last question and would not open now
+    popup.one('hidden.bs.modal', function() { openBookPopup(text, call, icon, isDanger); });
+    return;
+  }
+  showWarningMessage(escapeHtml(text), call);
+  // It always shows a bin, so the other messages bring their own icon
+  popup.find('.delete-modal i').attr('class', 'fa ' + icon + ' fa-4x');
+  if (!popup.hasClass('book-popup')) {
+    // Its red is written in the elements, where uploadBooks.css cannot change it. The other pages get it back.
+    var changed = popup.find('.modal-header, #warningMessage, .delete-modal i, #resetDeleteErrorWarningYes').map(function() {
+      var old = {element: this, color: this.style.color, border: this.style.border, background: this.style.background,
+        'background-color': this.style.backgroundColor};
+      $(this).css({color: '', border: '', background: ''});
+      return old;
+    }).get();
+    popup.one('hidden.bs.modal', function() {
+      popup.removeClass('book-popup is-danger').find('.delete-modal i').attr('class', 'fa fa-trash fa-4x');
+      changed.forEach(function(old) {
+        ['color', 'border', 'background', 'background-color'].forEach(function(name) {
+          if (old[name]) old.element.style.setProperty(name, old[name], old.element.id === 'warningMessage' ? '' : 'important');
+        });
+      });
+    });
+  }
+  popup.addClass('book-popup').toggleClass('is-danger', !!isDanger);
+}
+
+function bookCount(count, word) {
+  return count + ' ' + word + (count === 1 ? '' : 's');
+}
+
+function bookFileSize(file) {
+  return (file.size / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+function bookTime(seconds) {
+  return (seconds >= 60 ? Math.floor(seconds / 60) + ' min ' : '') + (seconds % 60) + ' s';
+}
+
+function bookListNote(text) {
+  return '<div class="book-empty">' + escapeHtml(text) + '</div>';
+}
+
+function bookListError(text, tryAgain) {
+  return '<div class="alert alert-danger"><div class="book-row"><span>' + escapeHtml(text) + '</span>'
+    + '<button type="button" class="btn btn-sm btn-primary" onclick="' + tryAgain + '();"><i class="fa fa-refresh"></i> Try Again</button></div></div>';
+}
+
+function bookResultHtml(type, icon, title, text, extraHtml) {
+  return '<div class="alert alert-' + type + ' mb-3" role="' + (type === 'success' ? 'status' : 'alert') + '"><div class="book-result"><i class="fa ' + icon + '" aria-hidden="true"></i>'
+    + '<div><b>' + escapeHtml(title) + '</b><div>' + escapeHtml(text) + '</div>' + (extraHtml || '') + '</div></div></div>';
+}
+
+function bookFactHtml(label, valueHtml) {
+  return '<dt>' + label + '</dt><dd>' + valueHtml + '</dd>';
+}
+
+function bookStepHead(step, intro) {
+  return '<h5>Step ' + step + ' of 5: ' + escapeHtml(BOOK_UPLOAD_STEP_LABELS[step]) + '</h5><p class="book-step-intro">' + escapeHtml(intro) + '</p>';
+}
+
+function bookStepNav(backCall, nextHtml) {
+  return '<div class="book-nav">'
+    + (backCall ? '<button type="button" class="btn btn-secondary book-back" onclick="' + backCall + '"><i class="fa fa-arrow-left"></i> Back</button>' : '<span></span>')
+    + nextHtml + '</div>';
+}
+
+function showBookFieldError(id, text) {
+  $('#' + id).toggleClass('is-invalid', !!text).attr('aria-invalid', String(!!text));
+  $('#' + id + 'Error').text(text);
+}
+
+function showLessonsError(text) {
+  $('#lessonsError').text(text).show();
+}
+
+// Either the lists or the steps
+function showBookUploadWizard(open) {
+  $('#bookUploadLists').toggle(!open);
+  $('#bookUploadWizardSection').toggle(open);
+  scrollToBookPage();
+}
+
+function scrollToBookPage() {
+  var page = $('#bookUploadHome:visible').closest('.book-page');
+  if (page.length && $(window).scrollTop() > page.offset().top) {
+    $('html, body').scrollTop(page.offset().top - 16);
+  }
+}
+
+// What runs, goes on: Continue in the list of drafts opens the same book again
+function closeBookUploadWizard() {
+  var close = function() {
+    if (bookUploadState.viewOnly || bookUploadState.uploadDone) resetWizard();
+    showBookUploadWizard(false);
+    loadBookUploadDraftsList();
+    loadBookUploadResultsList();
+  };
+  if (bookUploadState.currentStep === 4) {
+    leaveVideoStep(close);
+  } else {
+    close();
+  }
+}
+
+// Before another book is opened
+function saveWaitingBookUploadDraft() {
+  if (!bookUploadDraftSaveTimer) return;
+  clearTimeout(bookUploadDraftSaveTimer);
+  bookUploadDraftSaveTimer = null;
+  saveBookUploadDraft(false);
+}
+
+// The PDF is there: its thumbnail and its first pages
+function bookFilesHtml(thumbnailCaption) {
+  return '<div class="alert alert-success"><div class="book-row">'
+      + '<span><i class="fa fa-check-circle"></i> <b>The book is ready:</b> ' + bookCount(bookUploadState.totalPages, 'page') + '</span>'
+      + '<button type="button" class="btn btn-sm btn-secondary" onclick="chooseOtherBookFiles();"><i class="fa fa-refresh"></i> Use Other Files</button>'
+    + '</div></div>'
+    + '<div class="row mb-3">'
+      + '<div class="col-md-3 mb-3 mb-md-0">' + thumbnailCardHtml(thumbnailCaption) + '</div>'
+      + '<div class="col-md-9"><div class="card h-100"><div class="card-body">'
+        + '<h6>Pages</h6><div class="book-hint mb-2">Click a page to see it larger</div>'
+        + '<div id="pagePreviewStrip" class="book-pages"></div>'
+      + '</div></div></div>'
+    + '</div>';
+}
+
+function chooseOtherBookFiles() {
+  askBookUpload('Use other files for this book? The lessons have to be checked and the videos added again.', 'fa-refresh', reUploadPdf);
+}
+
+function pagePictureHtml(page) {
+  return '<button type="button" onclick="previewPageFullSize(' + page + ');" aria-label="Show page ' + page + ' larger">'
+    + '<img src="' + getPageImageUrl(page) + '" alt="">Page ' + page + '</button>';
+}
+
+function showVideoSection(lessonIndex, open) {
+  $('#videoSection' + lessonIndex).toggle(open);
+  $('#videoHead' + lessonIndex).attr('aria-expanded', String(open));
+}
+
+// The first span has the name and the last one the status
+function videoRowHtml(itemId, name, statusHtml) {
+  return '<div id="' + itemId + '" class="book-video"><i class="fa fa-video-camera" aria-hidden="true"></i>'
+    + '<span class="book-video-name">' + escapeHtml(name) + '</span>'
+    + '<span class="book-actions" role="status">' + statusHtml + '</span></div>';
+}
+
+function savedVideoHtml(lessonIndex, fileName, itemId) {
+  return '<span class="text-success"><i class="fa fa-check"></i> Saved</span>'
+    + playVideoButtonHtml(lessonIndex, fileName)
+    + '<button type="button" class="btn btn-sm btn-icon btn-outline-danger" title="Remove" aria-label="Remove ' + escapeHtml(fileName) + '" onclick="deleteVideo(' + lessonIndex
+      + ',\'' + escapeHtml(fileName).replace(/'/g, "\\'") + '\',\'' + itemId + '\');"><i class="fa fa-trash"></i></button>';
+}
+
+// Filled in place, so that Previous and Next do not close the popup
+function showBookPageInPopup(page) {
+  var button = function(number, html) {
+    return '<button type="button" class="btn btn-secondary" onclick="showBookPageInPopup(' + number + ');"'
+      + (number < 1 || number > bookUploadState.totalPages ? ' disabled' : '') + '>' + html + '</button>';
+  };
+  $('#pagePreviewModal .modal-content').html(
+    '<div class="modal-header"><h5 id="pagePreviewTitle">Page ' + page + ' of ' + bookUploadState.totalPages + '</h5>'
+      + '<button type="button" class="close" data-dismiss="modal" aria-label="Close">&times;</button></div>'
+    + '<div class="modal-body text-center"><img src="' + getPageImageUrl(page) + '" alt="Page ' + page + '" style="max-width:100%;"></div>'
+    + '<div class="modal-footer">' + button(page - 1, '<i class="fa fa-arrow-left"></i> Previous')
+      + button(page + 1, 'Next <i class="fa fa-arrow-right"></i>') + '</div>');
+}
+
 // ===================== MAIN RENDER =====================
 
 function getUploadBookContent() {
-  var html =
-    '<div class="main-card mb-3 card">'
-      + '<div class="card-header d-flex align-items-center" style="padding:14px 18px;background:#001173;color:#ffffff;border-bottom:0;">'
-        + '<div class="mr-3" style="font-size:22px;line-height:1;color:#ffffff;">'
-          + '<i class="fa fa-cloud-upload"></i>'
-        + '</div>'
-        + '<div>'
-          + '<h5 class="modal-title mb-0" style="font-weight:600;color:#ffffff;">Upload Books</h5>'
-          + '<div style="font-size:13px;opacity:.95;color:#ffffff;">Upload and manage course books</div>'
-        + '</div>'
-      + '</div>'
-      + '<div class="card-body">'
-        + '<div id="bookUploadDraftsSection" class="mb-4">'
-          + '<div class="d-flex justify-content-between align-items-center mb-2">'
-            + '<h6 class="mb-0"><i class="fa fa-file-text-o"></i> Saved Drafts</h6>'
-            + '<button class="btn btn-sm btn-outline-primary" onclick="startNewBookUpload();">'
-              + '<i class="fa fa-plus"></i> New Upload</button>'
+  return '<div class="main-card mb-3 card book-page">'
+    + '<div class="card-header">'
+      + '<i class="fa fa-cloud-upload" aria-hidden="true"></i>'
+      + '<div><h5>Upload Books</h5><div>Add new books to the LMS and change the books that are there</div></div>'
+    + '</div>'
+    + '<div class="card-body">'
+      + '<div id="bookEditSection" style="display:none;"></div>'
+      + '<div id="bookUploadHome">'
+        + '<div id="bookUploadLists">'
+          + '<div class="book-block book-start">'
+            + '<div><h6>Upload a new book</h6>'
+              + '<div class="book-hint">5 short steps. Your work is saved as a draft, so you can stop at any time and go on later.</div></div>'
+            + '<button type="button" class="btn btn-primary" onclick="startNewBookUpload();"><i class="fa fa-plus"></i> Upload New Book</button>'
           + '</div>'
-          + '<div id="bookUploadDraftsList"><div class="text-muted" style="font-size:13px;">Loading drafts...</div></div>'
+          + '<div id="bookUploadDraftsSection" class="book-block">'
+            + '<div class="book-head"><div><h6>Drafts</h6><div class="book-hint">Books that are started, but not in the LMS yet</div></div></div>'
+            + '<div id="bookUploadDraftsList">' + bookListNote('Loading the drafts...') + '</div>'
+          + '</div>'
+          + '<div id="bookUploadResultsSection" class="book-block">'
+            + '<div class="book-head"><div><h6>Uploaded books</h6><div class="book-hint">The books that were uploaded on this page</div></div></div>'
+            + '<div id="bookUploadResultsList">' + bookListNote('Loading the uploaded books...') + '</div>'
+          + '</div>'
+          + getBookEditSearchHtml()
         + '</div>'
-        + '<div id="bookUploadResultsSection" class="mb-4">'
-          + '<h6 class="mb-2"><i class="fa fa-history"></i> Upload History</h6>'
-          + '<div id="bookUploadResultsList"><div class="text-muted" style="font-size:13px;">Loading upload history...</div></div>'
-        + '</div>'
-        + '<hr class="mb-4"/>'
-        + '<div id="bookUploadWizardSection">'
-        + getWizardStepsBar()
-        + '<div id="wizardStep1Container"></div>'
-        + '<div id="wizardStep2Container" style="display:none;"></div>'
-        + '<div id="wizardStep3Container" style="display:none;"></div>'
-        + '<div id="wizardStep4Container" style="display:none;"></div>'
-        + '<div id="wizardStep5Container" style="display:none;"></div>'
+        + '<div id="bookUploadWizardSection" style="display:none;">'
+          + '<div class="book-head"><div><h5 id="bookUploadTitle"></h5><div class="book-hint" id="bookUploadSubtitle"></div></div>'
+            + '<button type="button" class="btn btn-secondary" onclick="closeBookUploadWizard();"><i class="fa fa-th-list"></i> All Books</button></div>'
+          + getWizardStepsBar()
+          + '<div id="wizardStep1Container"></div>'
+          + '<div id="wizardStep2Container" style="display:none;"></div>'
+          + '<div id="wizardStep3Container" style="display:none;"></div>'
+          + '<div id="wizardStep4Container" style="display:none;"></div>'
+          + '<div id="wizardStep5Container" style="display:none;"></div>'
         + '</div>'
       + '</div>'
-    + '</div>';
-  return html;
+    + '</div>'
+  + '</div>';
 }
 
-var WIZARD_STEPS_CSS =
-  '.book-steps{display:flex;list-style:none;margin:0 0 24px;padding:20px 8px 16px;background:#f8f9fc;border:1px solid #e3e7f0;border-radius:8px;}'
-  + '.book-steps li{position:relative;flex:1 1 0;min-width:0;padding:0 4px;text-align:center;list-style:none;}'
-  // The line runs from the previous circle to this one
-  + '.book-steps li+li:before{content:"";position:absolute;top:19px;right:calc(50% + 26px);left:calc(-50% + 26px);height:3px;border-radius:2px;background:#d5dae5;transition:background-color .25s ease;}'
-  + '.book-steps .book-step-dot{display:flex;align-items:center;justify-content:center;width:40px;height:40px;margin:0 auto 8px;border:2px solid #8a93a6;border-radius:50%;background:#fff;color:#59627a;font-size:16px;font-weight:700;transition:background-color .25s ease,border-color .25s ease,box-shadow .25s ease;}'
-  + '.book-steps .book-step-label{font-size:14px;line-height:1.3;color:#59627a;}'
-  + '.book-steps .book-step-status{font-size:12px;line-height:1.4;color:#59627a;}'
-  + '.book-steps li.is-done:before,.book-steps li.is-current:before{background:#1e7e34;}'
-  + '.book-steps li.is-done .book-step-dot{border-color:#1e7e34;background:#1e7e34;color:#fff;}'
-  + '.book-steps li.is-done .book-step-status{color:#1e7e34;}'
-  + '.book-steps li.is-current .book-step-dot{border-color:#001173;background:#001173;color:#fff;box-shadow:0 0 0 4px rgba(0,17,115,.15);}'
-  + '.book-steps li.is-current .book-step-label{color:#001173;font-weight:700;}'
-  + '.book-steps li.is-current .book-step-status{color:#001173;}'
-  + '@media (max-width:600px){.book-steps{padding:16px 4px 12px;}.book-steps .book-step-label{font-size:12px;}.book-steps .book-step-status{display:none;}}'
-  + '@media (prefers-reduced-motion:reduce){.book-steps li:before,.book-steps .book-step-dot{transition:none!important;}}';
-
 function getWizardStepsBar() {
-  var html = '<style>' + WIZARD_STEPS_CSS + '</style><ol class="book-steps" aria-label="Upload steps">';
+  var html = '<ol class="book-steps" aria-label="Upload steps">';
   for (var i = 1; i <= 5; i++) {
     html += '<li id="wizStep' + i + '">'
       + '<div class="book-step-dot" aria-hidden="true">' + i + '</div>'
@@ -146,8 +326,13 @@ function updateWizardStepsBar() {
       el.removeAttr('aria-current');
     }
     el.find('.book-step-dot').html(done ? '<i class="fa fa-check"></i>' : String(i));
-    el.find('.book-step-status').text(done ? 'Completed' : (current ? 'In progress' : 'Pending'));
+    el.find('.book-step-status').text(done ? 'Done' : (current ? 'You are here' : 'To do'));
   }
+  // An upload that is only looked at has no steps
+  $('.book-steps').toggle(!bookUploadState.viewOnly);
+  var hasBook = !!bookUploadState.courseCode;
+  $('#bookUploadTitle').text(hasBook ? bookUploadState.courseCode : 'Upload a New Book');
+  $('#bookUploadSubtitle').text(hasBook ? bookUploadState.courseName : '');
 }
 
 function showStep(step) {
@@ -159,6 +344,7 @@ function showStep(step) {
     $('#wizardStep' + i + 'Container').toggle(i === step);
   }
   updateWizardStepsBar();
+  scrollToBookPage();
 }
 
 function initUploadBookWizard() {
@@ -170,17 +356,17 @@ function initUploadBookWizard() {
 }
 
 function startNewBookUpload() {
+  saveWaitingBookUploadDraft();
   resetWizard();
-  loadBookUploadDraftsList();
-  loadBookUploadResultsList();
+  showBookUploadWizard(true);
+  $('#bookCourseCode').trigger('focus');
 }
 
 function resetWizard() {
   bookUploadResumingDraft = false;
   bookUploadState = {
     sessionId: '', courseCode: '', courseName: '', totalPages: 0,
-    currentStep: 1, lessons: [], domainId: 1, pdfUploaded: false, lessonsSaved: false,
-    sourceCourseId: null, domain2CourseId: null, domain5CourseId: null
+    currentStep: 1, lessons: [], domainId: 1, pdfUploaded: false, lessonsSaved: false
   };
   buildStep1();
   buildStep2();
@@ -205,12 +391,14 @@ function scheduleBookUploadDraftSave() {
   }
   clearTimeout(bookUploadDraftSaveTimer);
   bookUploadDraftSaveTimer = setTimeout(function() {
+    bookUploadDraftSaveTimer = null;
     saveBookUploadDraft(false);
   }, 1500);
 }
 
 function saveBookUploadDraft(showToast) {
-  if (bookUploadDraftSaving || bookUploadResumingDraft) {
+  // A book that is uploaded or only looked at is not a draft
+  if (bookUploadDraftSaving || bookUploadResumingDraft || bookUploadState.viewOnly || bookUploadState.uploadDone) {
     return;
   }
   if (!bookUploadState.courseCode || !bookUploadState.courseName) {
@@ -240,10 +428,10 @@ function saveBookUploadDraft(showToast) {
     success: function(data) {
       bookUploadDraftSaving = false;
       if ((data.status === 'Success' || data.status === 'SUCCESS') && showToast) {
-        showMessage(false, 'Draft saved');
+        showBookDone('Draft saved');
       }
       if (data.deleted) {
-        showMessage(true, data.message);
+        showBookError(data.message);
       }
       loadBookUploadDraftsList();
     },
@@ -264,13 +452,13 @@ function loadBookUploadDraftsList() {
     type: 'GET',
     success: function(data) {
       if (data.status !== 'Success' && data.status !== 'SUCCESS') {
-        container.html('<div class="text-muted" style="font-size:13px;">Could not load drafts.</div>');
+        container.html(bookListError('The drafts could not be loaded.', 'loadBookUploadDraftsList'));
         return;
       }
       renderBookUploadDraftsList(data.drafts || []);
     },
     error: function() {
-      container.html('<div class="text-muted" style="font-size:13px;">Could not load drafts.</div>');
+      container.html(bookListError('The drafts could not be loaded.', 'loadBookUploadDraftsList'));
     }
   });
 }
@@ -279,11 +467,7 @@ function renderBookUploadDraftsList(drafts) {
   var container = $('#bookUploadDraftsList');
   bookUploadDrafts = drafts;
   if (!drafts.length) {
-    container.html(
-      '<div class="text-muted p-2" style="font-size:13px;background:#f8f9fa;border-radius:5px;">'
-        + '<i class="fa fa-info-circle"></i> No saved drafts. Your progress is auto-saved as you work.'
-      + '</div>'
-    );
+    container.html(bookListNote('No drafts. A book you start is saved here by itself.'));
     return;
   }
 
@@ -291,26 +475,25 @@ function renderBookUploadDraftsList(drafts) {
   for (var i = 0; i < drafts.length; i++) {
     var d = drafts[i];
     var step = d.currentStep || 1;
-    var stepLabel = BOOK_UPLOAD_STEP_LABELS[step] || ('Step ' + step);
-    var updated = formatBookUploadDraftDate(d.updatedAt);
-    var pagesInfo = d.pdfUploaded && d.totalPages ? (' &nbsp;|&nbsp; ' + d.totalPages + ' pages') : '';
-    var lessonInfo = d.lessons && d.lessons.length ? (' &nbsp;|&nbsp; ' + d.lessons.length + ' lessons') : '';
+    var info = [d.isEdit ? 'Changes that are not in the LMS yet' : 'Step ' + step + ' of 5: ' + (BOOK_UPLOAD_STEP_LABELS[step] || '')];
+    if (d.pdfUploaded && d.totalPages) info.push(bookCount(d.totalPages, 'page'));
+    if (d.lessons && d.lessons.length) info.push(bookCount(d.lessons.length, 'lesson'));
+    if (d.updatedAt) info.push('Saved ' + formatBookUploadDraftDate(d.updatedAt));
 
-    html += '<div class="list-group-item list-group-item-action d-flex justify-content-between align-items-center" style="font-size:13px;">'
-      + '<div>'
-        + '<b>' + escapeHtml(d.courseCode || '—') + '</b> — ' + escapeHtml(d.courseName || '')
-        + '<div class="text-muted" style="font-size:12px;">'
-          + stepLabel + pagesInfo + lessonInfo
-          + (updated ? (' &nbsp;|&nbsp; Saved ' + updated) : '')
-        + '</div>'
+    html += '<div class="list-group-item"><div class="book-row">'
+      + '<div class="book-row-text">'
+        + '<b>' + escapeHtml(d.courseCode || 'No code') + '</b> ' + escapeHtml(d.courseName || '')
+        + (d.isEdit ? ' <span class="badge badge-warning">Edit</span>' : '')
+        + '<div class="book-hint">' + escapeHtml(info.join(' · ')) + '</div>'
       + '</div>'
-      + '<div class="btn-group btn-group-sm">'
-        + '<button class="btn btn-primary" onclick="resumeBookUploadDraft(\'' + escapeHtml(d.sessionId) + '\');">'
-          + '<i class="fa fa-play"></i> Resume</button>'
-        + '<button class="btn btn-outline-danger" onclick="deleteBookUploadDraft(\'' + escapeHtml(d.sessionId) + '\', true);">'
-          + '<i class="fa fa-trash"></i></button>'
+      + '<div class="book-actions">'
+        + '<button type="button" class="btn btn-sm btn-primary" data-code="' + escapeHtml(d.courseCode) + '" onclick="'
+          + (d.isEdit ? 'openBookEdit($(this).attr(\'data-code\'));' : 'resumeBookUploadDraft(\'' + escapeHtml(d.sessionId) + '\');') + '">'
+          + 'Continue <i class="fa fa-arrow-right"></i></button>'
+        + '<button type="button" class="btn btn-sm btn-icon btn-outline-danger" title="Delete this draft" aria-label="Delete the draft of ' + escapeHtml(d.courseCode)
+          + '" onclick="deleteBookUploadDraft(\'' + escapeHtml(d.sessionId) + '\', true);"><i class="fa fa-trash"></i></button>'
       + '</div>'
-    + '</div>';
+    + '</div></div>';
   }
   html += '</div>';
   container.html(html);
@@ -325,10 +508,9 @@ function paginateBookUploadList(container) {
   if (pageCount < 2) {
     return;
   }
-  var pager = $('<div class="d-flex justify-content-between align-items-center mt-2" style="font-size:13px;">'
-    + '<span class="text-muted"></span>'
-    + '<div><button type="button" class="btn btn-sm btn-outline-primary mr-1">Previous</button>'
-    + '<button type="button" class="btn btn-sm btn-outline-primary">Next</button></div></div>');
+  var pager = $('<div class="book-pager"><span class="book-hint" aria-live="polite"></span>'
+    + '<div class="book-actions"><button type="button" class="btn btn-sm btn-secondary">Previous</button>'
+    + '<button type="button" class="btn btn-sm btn-secondary">Next</button></div></div>');
   var buttons = pager.find('button');
 
   function show(page) {
@@ -336,11 +518,9 @@ function paginateBookUploadList(container) {
     container.data('page', page);
     var start = page * pageSize;
     rows.each(function(i) {
-      var visible = i >= start && i < start + pageSize;
-      // d-flex is !important, so it has to come off for the row to hide
-      $(this).toggleClass('d-flex', visible).toggle(visible);
+      $(this).toggle(i >= start && i < start + pageSize);
     });
-    pager.find('span').text((start + 1) + '-' + Math.min(start + pageSize, rows.length) + ' of ' + rows.length);
+    pager.find('span').text((start + 1) + ' to ' + Math.min(start + pageSize, rows.length) + ' of ' + rows.length);
     buttons.eq(0).prop('disabled', page === 0);
     buttons.eq(1).prop('disabled', page === pageCount - 1);
   }
@@ -354,14 +534,19 @@ function paginateBookUploadList(container) {
 function formatBookUploadDraftDate(isoStr) {
   if (!isoStr) return '';
   try {
-    var d = new Date(isoStr);
-    return d.toLocaleString();
+    return new Date(isoStr).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'});
   } catch (e) {
     return isoStr;
   }
 }
 
 function resumeBookUploadDraft(sessionId) {
+  // It is still open, maybe with an upload that is running
+  if (sessionId === bookUploadState.sessionId && !bookUploadState.viewOnly) {
+    showBookUploadWizard(true);
+    return;
+  }
+  saveWaitingBookUploadDraft();
   customLoader(true);
   $.ajax({
     url: getBookUploadApiUrl('load-draft'),
@@ -373,13 +558,13 @@ function resumeBookUploadDraft(sessionId) {
       if (data.status === 'Success' || data.status === 'SUCCESS') {
         applyBookUploadDraft(data.draft);
       } else {
-        showMessage(true, data.message || 'Could not load draft');
+        showBookError(data.message || 'The draft could not be opened. Please try again.');
         loadBookUploadDraftsList();
       }
     },
     error: function() {
       customLoader(false);
-      showMessage(true, 'Error loading draft');
+      showBookError('The draft could not be opened. Please check your internet connection and try again.');
     }
   });
 }
@@ -388,6 +573,8 @@ function applyBookUploadDraft(draft) {
   bookUploadResumingDraft = true;
 
   bookUploadState.sessionId = draft.sessionId || '';
+  bookUploadState.viewOnly = false;
+  bookUploadState.uploadDone = false;
   bookUploadState.courseCode = draft.courseCode || '';
   bookUploadState.courseName = draft.courseName || '';
   bookUploadState.domainId = draft.domainId || 1;
@@ -419,42 +606,14 @@ function applyBookUploadDraft(draft) {
   showStep(step);
   bookUploadResumingDraft = false;
   scheduleBookUploadDraftSave();
-
-  $('html, body').animate({
-    scrollTop: $('#bookUploadWizardSection').offset() ? $('#bookUploadWizardSection').offset().top - 80 : 0
-  }, 300);
-
-  showMessage(false, 'Draft resumed at step ' + step + ': ' + (BOOK_UPLOAD_STEP_LABELS[step] || ''));
+  showBookUploadWizard(true);
 }
 
 function restoreStep2FromDraft() {
   $('#pdfDropZone').hide();
   $('#pdfUploadProgress').hide();
   $('#step2NextBtn').prop('disabled', false);
-
-  var resultHtml =
-    '<div class="alert alert-success d-flex justify-content-between align-items-center">'
-      + '<div>'
-        + '<i class="fa fa-check-circle"></i> PDF restored from draft'
-        + '<div class="mt-2">'
-          + '<b>Total Pages:</b> ' + bookUploadState.totalPages
-          + ' &nbsp; | &nbsp; <b>Course:</b> ' + escapeHtml(bookUploadState.courseCode + '@' + bookUploadState.courseName)
-        + '</div>'
-      + '</div>'
-      + '<button class="btn btn-sm btn-outline-danger" onclick="reUploadPdf();"><i class="fa fa-refresh"></i> Re-upload PDF</button>'
-    + '</div>'
-    + '<div class="row mt-2">'
-      + '<div class="col-md-3">'
-        + thumbnailCardHtml('Book thumbnail')
-      + '</div>'
-      + '<div class="col-md-9">'
-        + '<div class="card"><div class="card-body">'
-          + '<h6>Page Preview</h6>'
-          + '<div id="pagePreviewStrip" style="display:flex;overflow-x:auto;gap:5px;padding:5px;"></div>'
-        + '</div></div>'
-      + '</div>'
-    + '</div>';
-  $('#pdfUploadResult').html(resultHtml).show();
+  $('#pdfUploadResult').html(bookFilesHtml('Thumbnail of the book')).show();
   renderPagePreviewStrip(bookUploadState.sessionId, bookUploadState.courseCode, Math.min(bookUploadState.totalPages, 10));
 }
 
@@ -473,22 +632,11 @@ function restoreVideosFromDraft(lessonVideos) {
 
     var listEl = $('#videoList' + lessonIndex);
     for (var f = 0; f < files.length; f++) {
-      var storedName = files[f];
       var itemId = 'video_restored_' + lessonIndex + '_' + f;
-      listEl.append(
-        '<div id="' + itemId + '" class="d-flex align-items-center mb-1 p-1" style="background:#f0f0f0;border-radius:3px;">'
-          + '<i class="fa fa-video-camera mr-2 text-success"></i>'
-          + '<span style="flex:1;font-size:13px;">' + escapeHtml(storedName) + '</span>'
-          + '<span class="text-success"><i class="fa fa-check"></i> Saved in DB</span> '
-          + '<button class="btn btn-sm btn-outline-danger ml-1" onclick="deleteVideo(' + lessonIndex
-            + ',\'' + escapeHtml(storedName).replace(/'/g, "\\'") + '\',\'' + itemId + '\');">'
-            + '<i class="fa fa-trash"></i></button>'
-        + '</div>'
-      );
+      listEl.append(videoRowHtml(itemId, files[f], savedVideoHtml(lessonIndex, files[f], itemId)));
     }
     updateVideoCount(lessonIndex);
-    $('#videoCount' + lessonIndex).removeClass('badge-secondary').addClass('badge-success');
-    $('#videoSection' + lessonIndex).show();
+    showVideoSection(lessonIndex, true);
   }
 }
 
@@ -500,11 +648,11 @@ function loadBookUploadResultsList() {
       if (data.status === 'Success' || data.status === 'SUCCESS') {
         renderBookUploadResultsList(data.results || []);
       } else {
-        $('#bookUploadResultsList').html('<div class="text-muted" style="font-size:13px;">No upload history.</div>');
+        $('#bookUploadResultsList').html(bookListError('The uploaded books could not be loaded.', 'loadBookUploadResultsList'));
       }
     },
     error: function() {
-      $('#bookUploadResultsList').html('<div class="text-danger" style="font-size:13px;">Failed to load upload history.</div>');
+      $('#bookUploadResultsList').html(bookListError('The uploaded books could not be loaded.', 'loadBookUploadResultsList'));
     }
   });
 }
@@ -512,130 +660,57 @@ function loadBookUploadResultsList() {
 function renderBookUploadResultsList(results) {
   bookUploadResultsCache = results || [];
   if (!bookUploadResultsCache.length) {
-    $('#bookUploadResultsList').html('<div class="text-muted" style="font-size:13px;">No completed uploads yet.</div>');
+    $('#bookUploadResultsList').html(bookListNote('No book was uploaded yet.'));
     return;
   }
 
   var html = '<div class="list-group">';
   for (var i = 0; i < bookUploadResultsCache.length; i++) {
     var r = bookUploadResultsCache[i];
-    var status = r.uploadStatus || 'UNKNOWN';
-    var badgeClass = 'badge-secondary';
-    if (status === 'SUCCESS' || status === 'Success') {
-      badgeClass = 'badge-success';
-    } else if (status === 'PARTIAL_SUCCESS') {
-      badgeClass = 'badge-warning';
-    } else if (status === 'VALIDATION_FAILED' || status === 'FAILED') {
-      badgeClass = 'badge-danger';
-    }
-    var updated = formatBookUploadDraftDate(r.updatedAt);
+    var status = BOOK_UPLOAD_STATUS[String(r.uploadStatus).toUpperCase()] || {label: 'Not known', color: 'secondary'};
     var courseIds = [];
-    if (r.sourceCourseId) courseIds.push('D1: ' + r.sourceCourseId);
-    if (r.domain2CourseId) courseIds.push('D2: ' + r.domain2CourseId);
-    if (r.domain5CourseId) courseIds.push('D5: ' + r.domain5CourseId);
+    if (r.sourceCourseId) courseIds.push('Domain 1: ' + r.sourceCourseId);
+    if (r.domain2CourseId) courseIds.push('Domain 2: ' + r.domain2CourseId);
+    if (r.domain5CourseId) courseIds.push('Domain 5: ' + r.domain5CourseId);
+    var button = function(name, icon, label, color) {
+      return '<button type="button" class="btn btn-sm btn-' + color + ' ' + name + '" data-result-index="' + i + '">'
+        + '<i class="fa ' + icon + '"></i> ' + label + '</button>';
+    };
 
-    html += '<div class="list-group-item d-flex justify-content-between align-items-center py-2">'
-      + '<div>'
-        + '<b>' + escapeHtml(r.courseCode) + '</b> — ' + escapeHtml(r.courseName)
-        + '<br/><small class="text-muted">' + (courseIds.length ? courseIds.join(' | ') + ' · ' : '') + updated + '</small>'
+    html += '<div class="list-group-item"><div class="book-row">'
+      + '<div class="book-row-text">'
+        + '<b>' + escapeHtml(r.courseCode) + '</b> ' + escapeHtml(r.courseName)
+          + ' <span class="badge badge-' + status.color + '">' + status.label + '</span>'
+        + '<div class="book-hint">' + escapeHtml(formatBookUploadDraftDate(r.updatedAt))
+          + (courseIds.length ? ' · Course IDs: ' + courseIds.join(', ') : '') + '</div>'
       + '</div>'
-      + '<div class="text-right">'
-        + '<span class="badge ' + badgeClass + ' mr-2">' + escapeHtml(status) + '</span>'
-        + (status.toUpperCase() === 'SUCCESS'
-          ? '<button type="button" class="btn btn-sm btn-outline-primary btn-change-uploaded-thumb mr-1" data-result-index="' + i + '">'
-            + '<i class="fa fa-picture-o"></i> Change Thumbnail</button>'
-          : '')
-        + '<button type="button" class="btn btn-sm btn-outline-primary btn-view-upload-result" data-result-index="' + i + '">'
-          + '<i class="fa fa-eye"></i> View</button>'
+      + '<div class="book-actions">'
+        + (status.color === 'success'
+          ? button('btn-edit-uploaded-book', 'fa-pencil', 'Edit', 'primary') : '')
+        + button('btn-view-upload-result', 'fa-eye', 'Details', 'outline-primary')
       + '</div>'
-    + '</div>';
+    + '</div></div>';
   }
   html += '</div>';
   $('#bookUploadResultsList').html(html);
   paginateBookUploadList($('#bookUploadResultsList'));
-  $('#bookUploadResultsList').off('click', '.btn-view-upload-result').on('click', '.btn-view-upload-result', function() {
-    var idx = parseInt($(this).attr('data-result-index'), 10);
-    var item = bookUploadResultsCache[idx];
-    if (item) {
-      viewBookUploadResult(item.courseCode, item.courseName);
-    }
-  });
-  $('#bookUploadResultsList').off('click', '.btn-change-uploaded-thumb').on('click', '.btn-change-uploaded-thumb', function() {
-    var item = bookUploadResultsCache[parseInt($(this).attr('data-result-index'), 10)];
-    if (item) {
-      openChangeThumbnailModal(item);
-    }
-  });
-}
 
-function openChangeThumbnailModal(book) {
-  var currentUrl = 'https://k8school.s3.amazonaws.com/books/' + encodeURIComponent(book.courseCode) + '-thumb.jpg?v=' + Date.now();
-  var imgStyle = 'max-width:100%;max-height:240px;border:1px solid #ddd;border-radius:5px;';
-  $('#changeThumbModal').remove();
-  $('body').append(
-    '<div class="modal fade" id="changeThumbModal" tabindex="-1">'
-      + '<div class="modal-dialog"><div class="modal-content">'
-        + '<div class="modal-header"><h5>Change Thumbnail: ' + escapeHtml(book.courseCode) + '</h5>'
-          + '<button type="button" class="close" data-dismiss="modal">&times;</button></div>'
-        + '<div class="modal-body">'
-          + '<div class="row text-center">'
-            + '<div class="col-6"><div class="mb-2"><b>Current</b></div><img alt="Current thumbnail" src="' + currentUrl + '" style="' + imgStyle + '"></div>'
-            + '<div class="col-6"><div class="mb-2"><b>New</b></div>'
-              + '<img id="changeThumbPreview" alt="New thumbnail" style="display:none;' + imgStyle + '">'
-              + '<div id="changeThumbEmpty" class="text-muted">No picture chosen</div></div>'
-          + '</div>'
-          + '<input type="file" id="changeThumbInput" class="mt-3" accept="image/jpeg,image/png">'
-          + '<div class="text-muted" style="font-size:11px;">JPG or PNG</div>'
-          + '<div class="alert alert-warning mt-3 mb-0">This changes the picture on every site that uses this book, including live. The old picture is kept as a backup.</div>'
-          + '<div id="changeThumbError" class="text-danger mt-2"></div>'
-        + '</div>'
-        + '<div class="modal-footer">'
-          + '<button type="button" class="btn btn-secondary" data-dismiss="modal">Cancel</button>'
-          + '<button type="button" class="btn btn-primary" id="changeThumbSave" disabled>Change Thumbnail</button>'
-        + '</div>'
-      + '</div></div>'
-    + '</div>'
-  );
-  var file = null;
-  $('#changeThumbInput').on('change', function() {
-    file = this.files[0] || null;
-    var error = file ? thumbnailFileError(file) : '';
-    if (error) file = null;
-    $('#changeThumbError').text(error);
-    $('#changeThumbSave').prop('disabled', !file);
-    $('#changeThumbEmpty').toggle(!file);
-    $('#changeThumbPreview').toggle(!!file).attr('src', file ? URL.createObjectURL(file) : '');
-  });
-  $('#changeThumbSave').on('click', function() {
-    var button = $(this).prop('disabled', true).text('Changing...');
-    var failed = function(message) {
-      $('#changeThumbError').text(message);
-      button.prop('disabled', false).text('Change Thumbnail');
-    };
-    postThumbnail('replace-uploaded-thumbnail', file, {
-      courseCode: book.courseCode,
-      courseName: book.courseName
-    }, function(data) {
-      if (isBookFileSaved(data)) {
-        $('#changeThumbModal').modal('hide');
-        showMessage(false, 'Thumbnail changed for ' + book.courseCode);
-      } else {
-        failed(data.httpStatus === undefined && data.message || 'Could not change the thumbnail. Please try again.');
-      }
+  function onBook(button, open) {
+    $('#bookUploadResultsList').off('click', button).on('click', button, function() {
+      var item = bookUploadResultsCache[parseInt($(this).attr('data-result-index'), 10)];
+      if (item) open(item);
     });
-  });
-  $('#changeThumbModal').modal('show');
+  }
+  onBook('.btn-view-upload-result', function(item) { viewBookUploadResult(item.courseCode, item.courseName); });
+  onBook('.btn-edit-uploaded-book', function(item) { openBookEdit(item.courseCode); });
 }
 
 function thumbnailFileError(file) {
-  return file.type !== 'image/jpeg' && file.type !== 'image/png' ? 'Please choose a JPG or PNG image' : '';
+  return file.type !== 'image/jpeg' && file.type !== 'image/png' ? 'This file is not a picture that can be used. Please choose a JPG or PNG file.' : '';
 }
 
 function applyUploadResultToState(result) {
   if (!result) return;
-  bookUploadState.sourceCourseId = result.sourceCourseId || null;
-  bookUploadState.domain2CourseId = result.domain2CourseId || null;
-  bookUploadState.domain5CourseId = result.domain5CourseId || null;
   if (result.sessionId) {
     bookUploadState.sessionId = result.sessionId;
   }
@@ -652,43 +727,37 @@ function viewBookUploadResult(courseCode, courseName) {
     type: 'GET',
     success: function(data) {
       if (data.status !== 'SUCCESS' && data.status !== 'Success') {
-        showMessage(true, data.message || 'Upload result not found');
+        showBookError(data.message || 'The details of this upload were not found.');
         return;
       }
       var result = data.uploadResult;
+      // The book that was open is saved first. The one that is viewed is not a draft and must not become one.
+      saveWaitingBookUploadDraft();
+      resetWizard();
+      bookUploadState.viewOnly = true;
       bookUploadState.courseCode = result.courseCode;
       bookUploadState.courseName = result.courseName;
       applyUploadResultToState(result);
       buildStep5FromStoredResult(result);
       showStep(5);
-      var wizardEl = document.getElementById('bookUploadWizardSection');
-      if (wizardEl) {
-        wizardEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      }
+      showBookUploadWizard(true);
     },
     error: function() {
-      showMessage(true, 'Failed to load upload result');
+      showBookError('The details of this upload could not be loaded. Please try again.');
     }
   });
 }
 
 function buildStep5FromStoredResult(result) {
-  var html =
-    '<div class="p-3">'
-      + '<h5 class="mb-3">Step 5: Upload Status <small class="text-muted">(saved in database)</small></h5>'
-      + '<div id="previewContent"></div>'
-      + '<div class="d-flex justify-content-between mt-3">'
-        + '<button class="btn btn-secondary" onclick="showStep(1);"><i class="fa fa-arrow-left"></i> Back</button>'
-        + '<button class="btn btn-outline-primary" onclick="startNewBookUpload();"><i class="fa fa-plus"></i> New Upload</button>'
-      + '</div>'
-    + '</div>';
-  $('#wizardStep5Container').html(html);
+  $('#wizardStep5Container').html(
+    '<div id="previewContent"></div>'
+    + '<div class="book-nav">'
+      + '<button type="button" class="btn btn-secondary" onclick="closeBookUploadWizard();"><i class="fa fa-arrow-left"></i> Back</button>'
+      + (result.uploadStatus === 'PARTIAL_SUCCESS' ? '<button type="button" class="btn btn-success" id="confirmUploadBtn"></button>' : '')
+    + '</div>');
   handleUploadResponse({
     status: result.uploadStatus,
     message: result.message,
-    sourceCourseId: result.sourceCourseId,
-    domain2CourseId: result.domain2CourseId,
-    domain5CourseId: result.domain5CourseId,
     domainCopyProgress: result.domainCopyProgress
   });
 }
@@ -720,9 +789,6 @@ function checkStoredUploadResultForCurrentCourse() {
       handleUploadResponse({
         status: r.uploadStatus,
         message: r.message,
-        sourceCourseId: r.sourceCourseId,
-        domain2CourseId: r.domain2CourseId,
-        domain5CourseId: r.domain5CourseId,
         domainCopyProgress: r.domainCopyProgress
       });
     }
@@ -731,14 +797,10 @@ function checkStoredUploadResultForCurrentCourse() {
 
 var bookUploadOnYes = null;
 
-// The Yes/No popup of the dashboard. It always shows a bin, so other questions bring their own icon.
+// The Yes/No popup of the dashboard
 function askBookUpload(question, icon, onYes) {
   bookUploadOnYes = onYes;
-  showWarningMessage(escapeHtml(question), 'runBookUploadOnYes()');
-  $('#remarksresetDelete .delete-modal i').attr('class', 'fa ' + icon + ' fa-4x');
-  $('#remarksresetDelete').off('hidden.bs.modal.bookUpload').one('hidden.bs.modal.bookUpload', function() {
-    $(this).find('.delete-modal i').attr('class', 'fa fa-trash fa-4x');
-  });
+  openBookPopup(question, 'runBookUploadOnYes()', icon, icon === 'fa-trash' || icon === 'fa-undo');
 }
 
 // Only once, also when Yes is clicked twice while the popup closes
@@ -749,7 +811,9 @@ function runBookUploadOnYes() {
 }
 
 function deleteBookUploadDraft(sessionId, deleteTempFiles) {
-  askBookUpload('Delete this draft' + (deleteTempFiles ? ' and all uploaded files' : '') + '?', 'fa-trash', function() {
+  var draft = bookUploadDrafts.filter(function(item) { return item.sessionId === sessionId; })[0] || {};
+  askBookUpload(draft.isEdit ? 'Delete the changes to ' + draft.courseCode + ' that are not in the LMS yet? The book itself stays as it is.'
+    : 'Delete the draft of ' + (draft.courseCode || 'this book') + '? Its PDF, lessons and videos are deleted too. This cannot be undone.', 'fa-trash', function() {
     deleteBookUploadDraftFinal(sessionId, deleteTempFiles);
   });
 }
@@ -765,19 +829,17 @@ function deleteBookUploadDraftFinal(sessionId, deleteTempFiles) {
     success: function(data) {
       if (data.status === 'Success' || data.status === 'SUCCESS') {
         if (bookUploadState.sessionId === sessionId) {
-          startNewBookUpload();
-        } else {
-          loadBookUploadDraftsList();
+          resetWizard();
         }
-        showMessage(false, 'Draft deleted');
+        showBookDone('The draft is deleted.');
       } else {
-        showMessage(true, data.message || 'Could not delete draft');
-        loadBookUploadDraftsList();
+        showBookError(data.message || 'The draft could not be deleted. Please try again.');
       }
+      loadBookUploadDraftsList();
     },
     error: function() {
       loadBookUploadDraftsList();
-      showMessage(true, 'Error deleting draft');
+      showBookError('The draft could not be deleted. Please check your internet connection and try again.');
     }
   });
 }
@@ -785,59 +847,55 @@ function deleteBookUploadDraftFinal(sessionId, deleteTempFiles) {
 // ===================== STEP 1: COURSE INFO =====================
 
 function buildStep1() {
-  var html =
-    '<div class="p-3">'
-      + '<h5 class="mb-3">Step 1: Course Information</h5>'
-      + '<div class="row">'
-        + '<div class="col-md-4 mb-3">'
-          + '<label><b>Domain ID</b></label>'
-          + '<input type="number" id="bookDomainId" class="form-control" placeholder="e.g. 1" value="' + (bookUploadState.domainId || 1) + '">'
-        + '</div>'
-        + '<div class="col-md-4 mb-3">'
-          + '<label><b>Course Code</b></label>'
-          + '<input type="text" id="bookCourseCode" class="form-control" placeholder="e.g. MSSS-07-V3" value="' + escapeHtml(bookUploadState.courseCode) + '">'
-        + '</div>'
-        + '<div class="col-md-4 mb-3">'
-          + '<label><b>Course Name</b></label>'
-          + '<input type="text" id="bookCourseName" class="form-control" placeholder="e.g. Social Science Success" value="' + escapeHtml(bookUploadState.courseName) + '">'
-        + '</div>'
-      + '</div>'
-      + '<div id="courseNomenclaturePreview" class="mb-3 p-3" style="background:#f8f9fa;border-radius:5px;display:none;"></div>'
-      + '<div class="text-right">'
-        + '<button class="btn btn-primary" onclick="step1Next();">Next <i class="fa fa-arrow-right"></i></button>'
-      + '</div>'
-    + '</div>';
-  $('#wizardStep1Container').html(html);
+  var field = function(id, label, hint, input) {
+    return '<div class="col-md-4 mb-2"><label for="' + id + '">' + label + '</label>' + input
+      + '<div class="book-hint">' + hint + '</div><div class="book-error" id="' + id + 'Error" role="alert"></div></div>';
+  };
+  $('#wizardStep1Container').html(
+    bookStepHead(1, 'Type the code and the name exactly as they should be in the LMS. All files of the book are named after the code.')
+    + '<div class="row">'
+      + field('bookCourseCode', 'Course code', 'For example MSSS-07-V3',
+        '<input type="text" id="bookCourseCode" class="form-control" autocomplete="off" value="' + escapeHtml(bookUploadState.courseCode) + '">')
+      + field('bookCourseName', 'Course name', 'For example Social Science Success',
+        '<input type="text" id="bookCourseName" class="form-control" autocomplete="off" value="' + escapeHtml(bookUploadState.courseName) + '">')
+      + field('bookDomainId', 'Domain', 'Normally 1. The copies for Domain 2 and 5 are made automatically.',
+        '<input type="number" id="bookDomainId" class="form-control" min="1" value="' + (bookUploadState.domainId || 1) + '">')
+    + '</div>'
+    + '<div id="courseNomenclaturePreview" style="display:none;"></div>'
+    + bookStepNav('', '<button type="button" class="btn btn-primary" onclick="step1Next();">Next <i class="fa fa-arrow-right"></i></button>'));
 
   $('#bookCourseCode, #bookCourseName').on('input', updateNomenclaturePreview);
+  $('#bookCourseCode, #bookCourseName, #bookDomainId').on('input', function() {
+    if ($.trim(this.value)) showBookFieldError(this.id, '');
+  });
   updateNomenclaturePreview();
 }
 
 function updateNomenclaturePreview() {
   var code = $('#bookCourseCode').val().trim();
   var name = $('#bookCourseName').val().trim();
-  if (code && name) {
-    var preview =
-      '<b>Generated Nomenclature:</b><br/>'
-      + '<table class="table table-sm table-bordered mt-2" style="font-size:13px;">'
-        + '<tr><td style="width:180px;">Course Folder</td><td><code>' + code + '@' + name + '</code></td></tr>'
-        + '<tr><td>Book PDF</td><td><code>' + code + '-book.pdf</code></td></tr>'
-        + '<tr><td>Thumbnail</td><td><code>' + code + '-thumb.jpg</code></td></tr>'
-        + '<tr><td>Page Index</td><td><code>' + code + '-page.txt</code></td></tr>'
-        + '<tr><td>Book Pages Folder</td><td><code>' + code + '-book/</code></td></tr>'
-      + '</table>';
-    $('#courseNomenclaturePreview').html(preview).show();
-  } else {
-    $('#courseNomenclaturePreview').hide();
-  }
+  var box = $('#courseNomenclaturePreview').toggle(!!(code && name));
+  if (!code || !name) return;
+  var isOpen = box.children('details').prop('open');
+  box.html('<details' + (isOpen ? ' open' : '') + '><summary>Show the file names of this book</summary>'
+    + '<dl class="book-facts mt-2">'
+      + bookFactHtml('Book folder', '<code>' + escapeHtml(code + '@' + name) + '</code>')
+      + bookFactHtml('PDF', '<code>' + escapeHtml(code) + '-book.pdf</code>')
+      + bookFactHtml('Thumbnail', '<code>' + escapeHtml(code) + '-thumb.jpg</code>')
+      + bookFactHtml('List of lessons', '<code>' + escapeHtml(code) + '-page.txt</code>')
+      + bookFactHtml('Pages', '<code>' + escapeHtml(code) + '-book/</code>')
+    + '</dl></details>');
 }
 
 function step1Next() {
   var code = $('#bookCourseCode').val().trim();
   var name = $('#bookCourseName').val().trim();
   var domainId = $('#bookDomainId').val().trim();
+  showBookFieldError('bookCourseCode', code ? '' : 'Please type the course code.');
+  showBookFieldError('bookCourseName', name ? '' : 'Please type the course name.');
+  showBookFieldError('bookDomainId', domainId ? '' : 'Please type the domain. It is normally 1.');
   if (!code || !name || !domainId) {
-    showMessage(true, 'Please fill all fields');
+    $('#wizardStep1Container .is-invalid').first().trigger('focus');
     return;
   }
   var codeChanged = bookUploadState.courseCode !== code;
@@ -864,35 +922,31 @@ function step1Next() {
 // ===================== STEP 2: UPLOAD PDF =====================
 
 function buildStep2() {
-  var html =
-    '<div class="p-3">'
-      + '<h5 class="mb-3">Step 2: Upload Book Folder or PDF</h5>'
-      + '<div class="text-center p-4 mb-3" style="border:2px dashed #007bff;border-radius:10px;background:#f8f9fa;" id="pdfDropZone">'
-        + '<i class="fa fa-file-pdf-o" style="font-size:48px;color:#dc3545;"></i>'
-        + '<h5 class="mt-2">Drag the book folder here, or choose it</h5>'
-        + '<p class="text-muted">From the folder, the PDF, the lessons (page.txt), the thumbnail and the videos are all taken automatically.'
-          + '<br>For a book in two parts, drag both folders here together, or choose one part after the other.</p>'
-        + '<div id="bookPartStatus" class="alert alert-info" style="display:none;"></div>'
-        // For a folder the browser asks "Upload 220 files to this site?" in a box of its own, which a page cannot change.
-        // It does not ask for dragged folders or for single files.
-        + '<input type="file" id="bookFolderInput" webkitdirectory multiple style="display:none;" onchange="handleBookFiles(this);">'
-        + '<button type="button" class="btn btn-primary mr-2" onclick="$(\'#bookFolderInput\').click();">'
-          + '<i class="fa fa-folder-open"></i> Choose Book Folder</button>'
-        + '<input type="file" id="bookPdfFileInput" accept=".pdf,.txt,.jpg,.jpeg,.png" multiple style="display:none;" onchange="handleBookFiles(this);">'
+  $('#wizardStep2Container').html(
+    bookStepHead(2, 'Add the folder of the book. The PDF, the lessons (page.txt), the thumbnail and the videos in it are all taken automatically. Only a PDF is fine too.')
+    + '<div class="book-drop" id="pdfDropZone">'
+      + '<i class="fa fa-cloud-upload" aria-hidden="true"></i>'
+      + '<h6>Drag the book folder here, or choose it</h6>'
+      + '<div class="book-hint">A book in two parts? Drag both folders here together, or choose one part after the other.</div>'
+      + '<div id="bookPartStatus" class="alert alert-info" style="display:none;" role="status"></div>'
+      // For a folder the browser asks "Upload 220 files to this site?" in a box of its own, which a page cannot change.
+      // It does not ask for dragged folders or for single files.
+      + '<input type="file" id="bookFolderInput" webkitdirectory multiple style="display:none;" onchange="handleBookFiles(this);">'
+      + '<input type="file" id="bookPdfFileInput" accept=".pdf,.txt,.jpg,.jpeg,.png" multiple style="display:none;" onchange="handleBookFiles(this);">'
+      + '<div class="book-actions">'
+        + '<button type="button" class="btn btn-primary" onclick="$(\'#bookFolderInput\').click();"><i class="fa fa-folder-open"></i> Choose Book Folder</button>'
         + '<button type="button" class="btn btn-outline-primary" title="Select the PDF, page.txt and thumbnail together" '
           + 'onclick="$(\'#bookPdfFileInput\').click();"><i class="fa fa-file"></i> Choose Files</button>'
       + '</div>'
-      + '<div id="pdfUploadProgress" style="display:none;">'
-        + '<div class="progress mb-2"><div class="progress-bar progress-bar-striped progress-bar-animated" id="pdfProgressBar" style="width:0%"></div></div>'
-        + '<p id="pdfUploadStatus" class="text-center text-muted">Processing PDF...</p>'
-      + '</div>'
-      + '<div id="pdfUploadResult" style="display:none;"></div>'
-      + '<div class="d-flex justify-content-between mt-3">'
-        + '<button class="btn btn-secondary" onclick="showStep(1);"><i class="fa fa-arrow-left"></i> Back</button>'
-        + '<button class="btn btn-primary" id="step2NextBtn" onclick="goToStep3();" disabled>Next <i class="fa fa-arrow-right"></i></button>'
-      + '</div>'
-    + '</div>';
-  $('#wizardStep2Container').html(html);
+    + '</div>'
+    + '<div id="pdfUploadProgress" class="book-drop" style="display:none;">'
+      + '<h6>Uploading the book</h6>'
+      + '<div class="progress"><div class="progress-bar progress-bar-striped progress-bar-animated" id="pdfProgressBar" style="width:0%"></div></div>'
+      + '<div id="pdfUploadStatus" role="status">Starting...</div>'
+      + '<div class="book-hint mt-2 mb-0">A big book takes a few minutes. Please keep this page open.</div>'
+    + '</div>'
+    + '<div id="pdfUploadResult" style="display:none;"></div>'
+    + bookStepNav('showStep(1);', '<button type="button" class="btn btn-primary" id="step2NextBtn" onclick="goToStep3();" disabled>Next <i class="fa fa-arrow-right"></i></button>'));
   bookPartsChosen = [];
 
   acceptDroppedFolders(document.getElementById('pdfDropZone'), useBookFolder, useBookFiles);
@@ -900,7 +954,7 @@ function buildStep2() {
 
 function acceptDroppedFolders(dropZone, onFolders, onFiles) {
   function showDragging(dragging) {
-    $(dropZone).css({borderColor: dragging ? '#28a745' : '#007bff', background: dragging ? '#e8f5e9' : '#f8f9fa'});
+    $(dropZone).toggleClass('is-dragging', dragging);
   }
   dropZone.addEventListener('dragover', function(e) {
     e.preventDefault();
@@ -918,10 +972,10 @@ function acceptDroppedFolders(dropZone, onFolders, onFiles) {
     }).filter(Boolean);
     var folders = entries.filter(function(entry) { return entry.isDirectory; });
     if (folders.length && folders.length < entries.length) {
-      showMessage(true, 'Please drag only folders, or only files.');
+      showBookError('Please drag either folders or files, not both together.');
     } else if (folders.length) {
       readDroppedFolders(folders, onFolders, function() {
-        showMessage(true, 'The folder could not be read. Please choose it with the button.');
+        showBookError('The folder could not be read. Please use the button Choose Book Folder.');
       });
     } else if (e.dataTransfer.files.length) {
       onFiles(Array.prototype.slice.call(e.dataTransfer.files));
@@ -1042,7 +1096,7 @@ function useBookFiles(files) {
   }
   var pdfs = files.filter(function(file) { return /\.pdf$/i.test(file.name); });
   if (!pdfs.length) {
-    showMessage(true, 'Please select the PDF of the book too.');
+    showBookError('There is no PDF in the files you chose. Please select the PDF of the book too.');
     return;
   }
   files.forEach(function(file) {
@@ -1102,21 +1156,21 @@ function bookFolderTitle(folder) {
 
 function showWaitingBookPart(folder) {
   var other = folder.part === 1 ? 2 : 1;
-  $('#bookPartStatus').html('<div class="mb-2"><i class="fa fa-check-circle"></i> <b>Part ' + folder.part + ' added:</b> '
+  $('#bookPartStatus').html('<div class="mb-2"><i class="fa fa-check-circle"></i> <b>Part ' + folder.part + ' is added:</b> '
     + escapeHtml(bookFolderTitle(folder)) + '. Now add Part ' + other + '.'
     + (findInBookFolder(folder.files, /page\.txt$/i) ? '' : '<br><b>Its page.txt is missing.</b> To make one book of both parts, '
       + 'choose Part ' + folder.part + ' again with its page.txt.') + '</div>'
-    + '<button type="button" class="btn btn-sm btn-primary mr-2" onclick="$(\'#' + bookPartInput + '\').click();">'
+    + '<div class="book-actions"><button type="button" class="btn btn-sm btn-primary" onclick="$(\'#' + bookPartInput + '\').click();">'
       + '<i class="fa fa-folder-open"></i> Choose Part ' + other + '</button>'
     + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="useWholeBookFolder(bookPartsChosen[0].files, true);">'
-      + 'Upload Only Part ' + folder.part + '</button>').show();
+      + 'Upload Only Part ' + folder.part + '</button></div>').show();
 }
 
 // Makes one book of the folders "MSMA-I-08@..." and "MSMA-II-08@..."
 function useBookParts(folders) {
   folders.sort(function(a, b) { return a.part - b.part; });
   if (!folders.every(function(folder, i) { return folder.part === i + 1; })) {
-    showMessage(true, 'These folders are not Part 1 and Part 2 of a book. Their names need I and II, such as MSMA-I-08 and MSMA-II-08.');
+    showBookError('These folders are not Part 1 and Part 2 of one book. Their names need I and II, such as MSMA-I-08 and MSMA-II-08.');
     return;
   }
   var missing = [];
@@ -1127,13 +1181,13 @@ function useBookParts(folders) {
     if (!folder.pageTxt) missing.push('page.txt of ' + bookFolderTitle(folder));
   });
   if (missing.length) {
-    showMessage(true, 'Missing: ' + missing.join(', ') + '. Every part needs its PDF and its page.txt.');
+    showBookError('Every part needs its PDF and its page.txt. This is missing: ' + missing.join(', ') + '.');
     return;
   }
   var others = folders.filter(function(folder) { return !isPartOfThisBook(folder.name); });
   askBookUpload((others.length ? 'You are uploading ' + bookUploadState.courseCode + ', but '
       + others.map(function(folder) { return bookFolderCode(folder.name); }).join(' and ') + ' looks like another book. ' : '')
-    + 'Are you sure you want to make one book from ' + folders.map(function(folder) { return 'Part ' + folder.part + ': ' + bookFolderTitle(folder); }).join(', ')
+    + 'Make one book from ' + folders.map(function(folder) { return 'Part ' + folder.part + ': ' + bookFolderTitle(folder); }).join(', ')
     + '?', 'fa-book', function() {
     uploadPdfFile(folders[0].pdf, [].concat.apply([], folders.map(function(folder) { return folder.files; })), folders);
   });
@@ -1142,7 +1196,7 @@ function useBookParts(folders) {
 function useWholeBookFolder(files, accepted) {
   var pdf = findInBookFolder(files, /-book\.pdf$/i) || findInBookFolder(files, /\.pdf$/i);
   if (!pdf) {
-    showMessage(true, 'There is no PDF in this folder. Please use the folder that has the PDF and the L1, L2... folders in it.');
+    showBookError('There is no PDF in this folder. Please choose the folder that has the PDF and the folders L1, L2... in it.');
     return;
   }
   if (accepted) {
@@ -1154,9 +1208,9 @@ function useWholeBookFolder(files, accepted) {
   if (pageTxt) found.push('the lessons');
   if (findInBookFolder(files, BOOK_THUMBNAIL)) found.push('the thumbnail');
   var videos = findVideosInFolder(files).length;
-  if (videos) found.push(videos + ' videos');
-  askBookUpload(otherBookWarning(files) + 'Are you sure you want to upload ' + found.join(', ') + '?'
-    + (pageTxt ? '' : ' There is no page.txt, so the lessons are read from the PDF.'), 'fa-book', function() {
+  if (videos) found.push(bookCount(videos, 'video'));
+  askBookUpload(otherBookWarning(files) + 'Upload ' + found.join(', ') + '?'
+    + (pageTxt ? '' : ' There is no page.txt in it, so the lessons are read from the PDF.'), 'fa-book', function() {
     uploadPdfFile(pdf, files);
   });
 }
@@ -1167,7 +1221,7 @@ var BOOK_FILE_TRIES = 3;
 
 function uploadPdfFile(file, folderFiles, parts) {
   if (!file.name.toLowerCase().endsWith('.pdf')) {
-    showMessage(true, 'Please upload a PDF file.');
+    showBookError('This file is not a PDF. Please choose the PDF of the book.');
     return;
   }
   var pdfs = (parts || [{pdf: file}]).map(function(part) { return part.pdf; });
@@ -1182,7 +1236,7 @@ function uploadPdfFile(file, folderFiles, parts) {
   (parts || [{pageTxt: folderFiles && findInBookFolder(folderFiles, /page\.txt$/i)}]).forEach(function(part) {
     if (part.pageTxt) formData.append('pageTxt', part.pageTxt, part.pageTxt.name);
   });
-  $('#pdfUploadStatus').text('Uploading PDF (' + (size / (1024 * 1024)).toFixed(1) + ' MB)...');
+  $('#pdfUploadStatus').text('Sending the PDF (' + (size / (1024 * 1024)).toFixed(1) + ' MB)...');
   formData.append('courseCode', bookUploadState.courseCode);
   formData.append('courseName', bookUploadState.courseName);
 
@@ -1204,7 +1258,7 @@ function uploadPdfFile(file, folderFiles, parts) {
     }, function(data) {
       if (!document.contains(progressBox)) return;
       if (!isBookFileSaved(data)) {
-        showPdfUploadError('Upload failed: ' + (data.message || 'Unknown error'));
+        showPdfUploadError(data.message || 'Something went wrong. Please try again.');
         return;
       }
       formData.append('uploadId', data.uploadId);
@@ -1220,7 +1274,7 @@ function showPdfSent(sent, size) {
   var pct = Math.round((sent / size) * 50);
   $('#pdfProgressBar').css('width', pct + '%');
   if (pct >= 50) {
-    $('#pdfUploadStatus').text('PDF sent. Starting to convert the pages...');
+    $('#pdfUploadStatus').text('The PDF is sent. Now its pages are made...');
   }
 }
 
@@ -1242,7 +1296,7 @@ function processPdf(formData, folderFiles) {
     },
     success: function(data) {
       if (data.status !== 'PROCESSING') {
-        showPdfUploadError('Failed: ' + (data.message || 'Unknown error'));
+        showPdfUploadError(data.message || 'Something went wrong. Please try again.');
         return;
       }
       // Kept on the progress box: when Step 2 is built again, this upload is no longer followed
@@ -1260,18 +1314,18 @@ function processPdf(formData, folderFiles) {
           data.totalPages = data.totalPages || progress.totalPages;
           var pagesDone = progress.pagesDone || 0;
           $('#pdfProgressBar').css('width', (50 + Math.round(pagesDone / data.totalPages * 50)) + '%');
-          $('#pdfUploadStatus').text('Converting pages: ' + pagesDone + ' of ' + data.totalPages + ' done');
+          $('#pdfUploadStatus').text('Making the pages: ' + pagesDone + ' of ' + data.totalPages);
         },
         onSuccess: function(done) {
           showProcessedPdf($.extend({}, done, data), folderFiles);
         },
         onError: function(message) {
-          showPdfUploadError('Failed: ' + message);
+          showPdfUploadError(message);
         }
       });
     },
     error: function() {
-      showPdfUploadError('Upload failed. Please try again.');
+      showPdfUploadError('The server did not answer. Please check your internet connection and try again.');
     }
   });
 }
@@ -1300,7 +1354,7 @@ function waitForBookUploadJob(options) {
         if (data.status === 'Success' || data.status === 'SUCCESS') {
           options.onSuccess(data);
         } else if (data.status !== 'PROCESSING') {
-          options.onError(data.message || 'Unknown error', data);
+          options.onError(data.message || 'Something went wrong on the server. Please try again.', data);
         } else {
           // The server says when it was stopped itself, so a big book may take as long as it needs
           var sign = data.seconds !== undefined ? data.seconds : data.pagesDone;
@@ -1309,7 +1363,7 @@ function waitForBookUploadJob(options) {
             lastChange = Date.now();
           }
           if (Date.now() - lastChange > STUCK_AFTER_MS) {
-            options.onError('The server stopped working on this PDF. Please try again.', data);
+            options.onError('The server stopped working on this book. Please try again.', data);
             return;
           }
           if (options.onProgress) options.onProgress(data);
@@ -1320,7 +1374,7 @@ function waitForBookUploadJob(options) {
         if (!options.isWanted()) return;
         // A short network problem does not stop the work on the server
         if (++failedCalls >= 10) {
-          options.onError('The server is not answering. Please try again.', {});
+          options.onError('The server is not answering. Please check your internet connection and try again.', {});
         } else {
           setTimeout(ask, 3000);
         }
@@ -1333,11 +1387,10 @@ function waitForBookUploadJob(options) {
 function showPdfUploadError(message) {
   $('#pdfUploadProgress').hide();
   $('#pdfUploadResult').html(
-    '<div class="alert alert-danger text-center">'
-      + '<i class="fa fa-times-circle" style="font-size:36px;"></i>'
-      + '<h5 class="mt-2">' + escapeHtml(message) + '</h5>'
-      + '<button class="btn btn-primary mt-2" onclick="reUploadPdf();"><i class="fa fa-refresh"></i> Try Again</button>'
-    + '</div>'
+    '<div class="alert alert-danger" role="alert"><div class="book-result"><i class="fa fa-times-circle"></i>'
+      + '<div><b>The book was not uploaded</b>' + escapeHtml(message)
+        + '<div class="mt-2"><button type="button" class="btn btn-sm btn-primary" onclick="reUploadPdf();"><i class="fa fa-refresh"></i> Try Again</button></div>'
+      + '</div></div></div>'
   ).show();
 }
 
@@ -1347,29 +1400,7 @@ function showProcessedPdf(data, folderFiles) {
   bookUploadState.pdfUploaded = true;
   bookUploadFolder = folderFiles ? {sessionId: data.sessionId, files: folderFiles, parts: data.lessons && data} : null;
 
-  var resultHtml =
-    '<div class="alert alert-success d-flex justify-content-between align-items-center">'
-      + '<div>'
-        + '<i class="fa fa-check-circle"></i> PDF processed successfully!'
-        + '<div class="mt-2">'
-          + '<b>Total Pages:</b> ' + data.totalPages
-          + ' &nbsp; | &nbsp; <b>Course:</b> ' + data.courseFolder
-        + '</div>'
-      + '</div>'
-      + '<button class="btn btn-sm btn-outline-danger" onclick="reUploadPdf();"><i class="fa fa-refresh"></i> Re-upload PDF</button>'
-    + '</div>'
-    + '<div class="row mt-2">'
-      + '<div class="col-md-3">'
-        + thumbnailCardHtml('Auto-generated thumbnail')
-      + '</div>'
-      + '<div class="col-md-9">'
-        + '<div class="card"><div class="card-body">'
-          + '<h6>Page Preview</h6>'
-          + '<div id="pagePreviewStrip" style="display:flex;overflow-x:auto;gap:5px;padding:5px;"></div>'
-        + '</div></div>'
-      + '</div>'
-    + '</div>';
-  $('#pdfUploadResult').html(resultHtml).show();
+  $('#pdfUploadResult').html(bookFilesHtml('Made from the first page')).show();
   $('#pdfUploadProgress').hide();
   $('#step2NextBtn').prop('disabled', false);
 
@@ -1378,8 +1409,8 @@ function showProcessedPdf(data, folderFiles) {
   findLessons(folderFiles && function() {
     var videos = findVideosInFolder(folderFiles);
     if (videos.length) {
-      $('#pdfUploadResult').append('<div class="alert alert-info mt-2"><i class="fa fa-video-camera"></i> <b>'
-        + videos.length + ' videos found in the folder.</b> They are added to their lessons in Step 4.</div>');
+      $('#pdfUploadResult').append('<div class="alert alert-info"><i class="fa fa-video-camera"></i> <b>'
+        + bookCount(videos.length, 'video') + ' found in the folder.</b> They are added to their lessons in Step 4.</div>');
     }
     var thumbnail = findInBookFolder(folderFiles, BOOK_THUMBNAIL);
     if (thumbnail) {
@@ -1399,8 +1430,8 @@ function findLessons(onDone) {
     // The server has already put the page.txt of the parts together
     var lessons = bookUploadFolder.parts.lessons;
     bookUploadState.firstPageLabel = bookUploadFolder.parts.firstPageLabel;
-    setFoundLessons(lessons, 'read from the page.txt of all parts');
-    if (onDone) onDone(lessons.length + ' lessons read from the page.txt of all parts. Please review them.', true);
+    setFoundLessons(lessons, 'found in the page.txt of all parts');
+    if (onDone) onDone(bookCount(lessons.length, 'lesson') + ' found in the page.txt of all parts. Please check them.', true);
     return;
   }
   var pageTxt = files && findInBookFolder(files, /page\.txt$/i);
@@ -1412,8 +1443,8 @@ function findLessons(onDone) {
   $('#step2NextBtn').prop('disabled', true);
 
   function usePdfInstead(reason) {
-    $('#pdfUploadResult').append('<div class="alert alert-warning mt-2"><i class="fa fa-exclamation-triangle"></i> '
-      + escapeHtml(reason) + '. Looking for the lessons in the PDF instead.</div>');
+    $('#pdfUploadResult').append('<div class="alert alert-warning"><i class="fa fa-exclamation-triangle"></i> '
+      + escapeHtml(reason.replace(/\.$/, '')) + '. The lessons are read from the PDF instead.</div>');
     extractTocFromPdf(onDone);
   }
 
@@ -1432,10 +1463,10 @@ function findLessons(onDone) {
           return;
         }
         bookUploadState.firstPageLabel = data.firstPageLabel;
-        setFoundLessons(data.lessons, 'read from ' + pageTxt.name);
+        setFoundLessons(data.lessons, 'found in ' + pageTxt.name);
         $('#step2NextBtn').prop('disabled', false);
         if (onDone) {
-          onDone(data.lessons.length + ' lessons read from ' + pageTxt.name + '. Please review them.', true);
+          onDone(bookCount(data.lessons.length, 'lesson') + ' found in ' + pageTxt.name + '. Please check them.', true);
         }
       },
       error: function() { usePdfInstead('page.txt could not be read'); }
@@ -1459,9 +1490,9 @@ function setFoundLessons(lessons, source) {
     };
   });
   $('#pdfUploadResult').append(
-    '<div class="alert alert-info mt-2">'
-      + '<i class="fa fa-magic"></i> <b>' + lessons.length + ' lessons ' + escapeHtml(source) + '.</b> '
-      + 'You can review and edit them in the next step.'
+    '<div class="alert alert-info">'
+      + '<i class="fa fa-list"></i> <b>' + bookCount(lessons.length, 'lesson') + ' ' + escapeHtml(source) + '.</b> '
+      + 'Click Next to check them.'
     + '</div>'
   );
   saveBookUploadDraft(false);
@@ -1482,13 +1513,13 @@ function getThumbnailUrl() {
 }
 
 function thumbnailCardHtml(caption) {
-  return '<div class="card"><div class="card-body text-center">'
-      + '<img id="bookThumbImg" src="' + getThumbnailUrl() + '" alt="Book thumbnail" style="max-width:100%;max-height:200px;border:1px solid #ddd;border-radius:5px;">'
-      + '<p id="bookThumbCaption" class="mt-2 mb-2 text-muted" style="font-size:12px;">' + caption + '</p>'
+  return '<div class="card h-100"><div class="card-body text-center">'
+      + '<img id="bookThumbImg" src="' + getThumbnailUrl() + '" alt="Thumbnail of the book" class="book-cover">'
+      + '<div id="bookThumbCaption" class="book-hint my-2">' + caption + '</div>'
       + '<input type="file" id="bookThumbInput" accept="image/jpeg,image/png" style="display:none;" onchange="uploadCustomThumbnail(this);">'
       + '<button type="button" id="bookThumbBtn" class="btn btn-sm btn-outline-primary" onclick="$(\'#bookThumbInput\').click();">'
-        + '<i class="fa fa-upload"></i> Upload Custom Thumbnail</button>'
-      + '<div class="text-muted mt-1" style="font-size:11px;">JPG or PNG</div>'
+        + '<i class="fa fa-picture-o"></i> Change Thumbnail</button>'
+      + '<div class="book-hint mt-1">JPG or PNG</div>'
     + '</div></div>';
 }
 
@@ -1498,7 +1529,7 @@ function uploadCustomThumbnail(input) {
   if (!file) return;
   var fileError = thumbnailFileError(file);
   if (fileError) {
-    showMessage(true, fileError);
+    showBookError(fileError);
     return;
   }
 
@@ -1512,11 +1543,10 @@ function uploadCustomThumbnail(input) {
   }, function(data) {
     if (isBookFileSaved(data)) {
       $('#bookThumbImg').attr('src', getThumbnailUrl());
-      $('#bookThumbCaption').text('Custom thumbnail');
-      showMessage(false, 'Thumbnail updated');
+      $('#bookThumbCaption').text('Your own thumbnail');
     } else {
-      $('#bookThumbCaption').text('Thumbnail not changed');
-      showMessage(true, data.httpStatus === undefined && data.message || 'Could not upload the thumbnail. Please try again.');
+      $('#bookThumbCaption').text('The thumbnail was not changed');
+      showBookError(data.httpStatus === undefined && data.message || 'The thumbnail could not be uploaded. Please try again.');
     }
     buttons.prop('disabled', false);
   });
@@ -1552,48 +1582,25 @@ function reUploadPdf() {
 function renderPagePreviewStrip(sessionId, courseCode, count) {
   var container = $('#pagePreviewStrip');
   for (var i = 1; i <= count; i++) {
-    var imgUrl = getPageImageUrl(i);
-    container.append(
-      '<div style="flex-shrink:0;text-align:center;">'
-        + '<img src="' + imgUrl + '" style="height:120px;border:1px solid #ddd;border-radius:3px;cursor:pointer;" '
-        + 'onclick="previewPageFullSize(' + i + ');" title="Page ' + i + '">'
-        + '<div style="font-size:10px;color:#999;">Pg ' + i + '</div>'
-      + '</div>'
-    );
+    container.append(pagePictureHtml(i));
   }
   if (bookUploadState.totalPages > count) {
-    container.append(
-      '<div style="flex-shrink:0;display:flex;align-items:center;padding:0 15px;color:#007bff;cursor:pointer;" '
-        + 'onclick="showAllPages();">+ ' + (bookUploadState.totalPages - count) + ' more</div>'
-    );
+    container.append('<button type="button" class="book-more" onclick="showAllPages();">Show ' + (bookUploadState.totalPages - count) + ' more</button>');
   }
 }
 
 function previewPageFullSize(pageNum) {
-  var imgUrl = getPageImageUrl(pageNum);
-  var modal =
-    '<div class="modal fade" id="pagePreviewModal" tabindex="-1">'
-      + '<div class="modal-dialog modal-lg"><div class="modal-content">'
-        + '<div class="modal-header"><h5>Page ' + pageNum + ' of ' + bookUploadState.totalPages + '</h5>'
-          + '<button type="button" class="close" data-dismiss="modal">&times;</button></div>'
-        + '<div class="modal-body text-center">'
-          + '<img src="' + imgUrl + '" style="max-width:100%;">'
-        + '</div>'
-        + '<div class="modal-footer">'
-          + (pageNum > 1 ? '<button class="btn btn-sm btn-secondary" onclick="$(\'#pagePreviewModal\').modal(\'hide\');previewPageFullSize(' + (pageNum - 1) + ');"><i class="fa fa-arrow-left"></i> Prev</button>' : '')
-          + (pageNum < bookUploadState.totalPages ? '<button class="btn btn-sm btn-primary" onclick="$(\'#pagePreviewModal\').modal(\'hide\');previewPageFullSize(' + (pageNum + 1) + ');">Next <i class="fa fa-arrow-right"></i></button>' : '')
-        + '</div>'
-      + '</div></div>'
-    + '</div>';
   $('#pagePreviewModal').remove();
-  $('body').append(modal);
+  $('body').append('<div class="modal fade book-modal" id="pagePreviewModal" tabindex="-1" role="dialog" aria-labelledby="pagePreviewTitle">'
+    + '<div class="modal-dialog modal-lg"><div class="modal-content"></div></div></div>');
+  showBookPageInPopup(pageNum);
   $('#pagePreviewModal').modal('show');
 }
 
 function autoDetectLessons() {
   collectAndSync();
   if (bookUploadState.lessons.length > 1) {
-    askBookUpload('Replace the lessons in this table with the detected ones?', 'fa-magic', autoDetectLessonsFinal);
+    askBookUpload('Find the lessons in the book again? The lessons in this table are replaced, also those you changed yourself.', 'fa-magic', autoDetectLessonsFinal);
   } else {
     autoDetectLessonsFinal();
   }
@@ -1605,19 +1612,21 @@ function autoDetectLessonsFinal() {
     customLoader(false);
     if (found) {
       buildStep3();
+      showBookDone(message);
+    } else {
+      showBookError(message);
     }
-    showMessage(!found, message);
   });
 }
 
 function extractTocFromPdf(onDone) {
-  var message = 'Could not read the lessons from the PDF';
+  var message = 'The lessons could not be read from the PDF. Please add them in the table.';
   var found = false;
   // Wait for the result: moving on early would keep only the default Cover row
   $('#step2NextBtn').prop('disabled', true);
   $('#tocDetecting').remove();
   $('#pdfUploadResult').append(
-    '<div class="alert alert-info mt-2" id="tocDetecting"><i class="fa fa-spinner fa-spin"></i> Finding lessons in the PDF...</div>'
+    '<div class="alert alert-info" id="tocDetecting" role="status"><i class="fa fa-spinner fa-spin"></i> Looking for the lessons in the PDF...</div>'
   );
   var sessionId = bookUploadState.sessionId;
 
@@ -1629,27 +1638,23 @@ function extractTocFromPdf(onDone) {
     }
   }
 
+  function showNotFound(moreHtml) {
+    $('#pdfUploadResult').append('<div class="alert alert-warning"><i class="fa fa-exclamation-triangle"></i> ' + escapeHtml(message) + moreHtml + '</div>');
+  }
+
   function showResult(data) {
-    console.log('extract-toc response:', data);
     bookUploadState.firstPageLabel = data.firstPageLabel;
     message = data.message || message;
     if ((data.status === 'Success' || data.status === 'SUCCESS') && data.lessons && data.lessons.length > 0) {
-      setFoundLessons(data.lessons, 'auto-detected from Table of Contents');
+      setFoundLessons(data.lessons, 'found in the PDF');
       found = true;
-      message = data.lessons.length + ' lessons found in the PDF. Please review them.';
+      message = bookCount(data.lessons.length, 'lesson') + ' found in the PDF. Please check them.';
     } else if (data.status === 'Success' || data.status === 'SUCCESS') {
-      var msg = '<div class="alert alert-warning mt-2">'
-        + '<i class="fa fa-exclamation-triangle"></i> TOC found but no lessons could be parsed.';
-      if (data.tocTextPreview) {
-        msg += '<br/><details><summary>Show raw TOC text</summary><pre style="max-height:300px;overflow:auto;font-size:11px;">'
-          + escapeHtml(data.tocTextPreview) + '</pre></details>';
-      }
-      msg += '</div>';
-      $('#pdfUploadResult').append(msg);
+      message = 'The PDF has a contents page, but no lessons could be read from it. Please add them in the next step.';
+      showNotFound(data.tocTextPreview ? '<details class="mt-1"><summary>Show the text of the contents page</summary>'
+        + '<pre style="max-height:300px;overflow:auto;">' + escapeHtml(data.tocTextPreview) + '</pre></details>' : '');
     } else {
-      $('#pdfUploadResult').append(
-        '<div class="alert alert-warning mt-2"><i class="fa fa-exclamation-triangle"></i> ' + (data.message || 'Could not extract TOC') + '</div>'
-      );
+      showNotFound('');
     }
   }
 
@@ -1687,8 +1692,8 @@ function extractTocFromPdf(onDone) {
         }
       });
     },
-    error: function(xhr) {
-      console.log('extract-toc error:', xhr);
+    error: function() {
+      showNotFound('');
       finish();
     }
   });
@@ -1709,45 +1714,43 @@ function buildStep3() {
     ];
   }
 
-  var html =
-    '<div class="p-3">'
-      + '<h5 class="mb-3">Step 3: Define Lessons <span class="text-muted" style="font-size:13px;">(Total pages: ' + bookUploadState.totalPages + ')</span></h5>'
-      + '<div class="mb-2">'
-        + '<button class="btn btn-sm btn-success mr-2" onclick="addLessonRow();"><i class="fa fa-plus"></i> Add Lesson</button>'
-        + '<button class="btn btn-sm btn-info mr-2" onclick="addHeaderRow();"><i class="fa fa-bookmark"></i> Add Header/Part</button>'
-        + '<button class="btn btn-sm btn-warning" onclick="addTestRow();"><i class="fa fa-pencil-square"></i> Add Test Paper</button>'
-        + '<button class="btn btn-sm btn-primary ml-2" onclick="autoDetectLessons();"><i class="fa fa-magic"></i> Auto-detect Lessons</button>'
+  $('#wizardStep3Container').html(
+    bookStepHead(3, 'Check the names and the pages of the lessons. The book has ' + bookCount(bookUploadState.totalPages, 'page')
+      + '. Progress and Grading must both be on in a lesson with videos, or students will not see its videos.')
+    + '<div class="book-head">'
+      + '<div class="book-actions">'
+        + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="addLessonRow();"><i class="fa fa-plus"></i> Add Lesson</button>'
+        + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="addHeaderRow();"><i class="fa fa-bookmark"></i> Add Heading</button>'
+        + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="addTestRow();"><i class="fa fa-pencil-square"></i> Add Test Paper</button>'
       + '</div>'
-      + '<div style="overflow-x:auto;">'
-        + '<table class="table table-bordered table-sm" id="lessonsTable" style="font-size:13px;">'
-          + '<thead class="thead-light">'
-            + '<tr>'
-              + '<th style="width:30px;">#</th>'
-              + '<th style="width:120px;">Folder Name</th>'
-              + '<th style="min-width:200px;">Lesson Name</th>'
-              + '<th style="width:90px;">Start Page</th>'
-              + '<th style="width:90px;">End Page</th>'
-              + '<th style="width:60px;">Progress</th>'
-              + '<th style="width:60px;">Grading</th>'
-              + '<th style="width:60px;">Days</th>'
-              + '<th style="width:130px;">Type</th>'
-              + '<th style="width:60px;">Serial</th>'
-              + '<th style="width:80px;">Actions</th>'
-            + '</tr>'
-          + '</thead>'
-          + '<tbody id="lessonsTableBody"></tbody>'
-        + '</table>'
-      + '</div>'
-      + '<div id="lessonPagePreview" class="mt-3" style="display:none;"></div>'
-      + '<div class="d-flex justify-content-between mt-3">'
-        + '<button class="btn btn-secondary" onclick="showStep(2);"><i class="fa fa-arrow-left"></i> Back</button>'
-        + '<button class="btn btn-primary" onclick="step3Next();">Next <i class="fa fa-arrow-right"></i></button>'
-      + '</div>'
-    + '</div>';
-  $('#wizardStep3Container').html(html);
+      + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="autoDetectLessons();"><i class="fa fa-magic"></i> Find Lessons Automatically</button>'
+    + '</div>'
+    + '<div class="book-table">'
+      + '<table id="lessonsTable">'
+        + '<thead><tr>'
+          + '<th style="width:36px;">#</th>'
+          + '<th style="width:110px;">Folder</th>'
+          + '<th style="min-width:220px;">Lesson name</th>'
+          + '<th style="width:84px;">First page</th>'
+          + '<th style="width:84px;">Last page</th>'
+          + '<th style="width:70px;">Progress</th>'
+          + '<th style="width:70px;">Grading</th>'
+          + '<th style="width:74px;" title="Days to finish the lesson">Days</th>'
+          + '<th style="width:160px;">Type</th>'
+          + '<th style="width:74px;" title="Number of the lesson in the book">Number</th>'
+          + '<th style="width:132px;">Move or remove</th>'
+        + '</tr></thead>'
+        + '<tbody id="lessonsTableBody"></tbody>'
+      + '</table>'
+    + '</div>'
+    + '<div id="lessonPagePreview" class="mt-3" style="display:none;"></div>'
+    + '<div id="lessonsError" class="alert alert-danger mt-3 mb-0" role="alert" style="display:none;"></div>'
+    + bookStepNav('showStep(2);', '<button type="button" class="btn btn-primary" onclick="step3Next();">Next <i class="fa fa-arrow-right"></i></button>'));
   renderLessonRows();
 
   $('#lessonsTableBody').on('change input', '.lesson-field, .lesson-check', function() {
+    if ($.trim(this.value)) $(this).removeClass('is-invalid');
+    if (!$('#lessonsTableBody .is-invalid').length) $('#lessonsError').hide();
     scheduleBookUploadDraftSave();
   });
 }
@@ -1761,32 +1764,39 @@ function renderLessonRows() {
 }
 
 function buildLessonRow(index, lesson) {
-  var typeOptions = '';
-  for (var t = 0; t < LESSON_TYPES.length; t++) {
-    var sel = (LESSON_TYPES[t].code === lesson.lessonType) ? ' selected' : '';
-    typeOptions += '<option value="' + LESSON_TYPES[t].code + '"' + sel + '>' + LESSON_TYPES[t].label + ' (' + LESSON_TYPES[t].code + ')</option>';
-  }
-  var progressChecked = lesson.eligibleProgress === 'Y' ? ' checked' : '';
-  var gradingChecked = lesson.eligibleGrading === 'Y' ? ' checked' : '';
+  var row = 'Row ' + (index + 1) + ', ';
+  var input = function(field, label, type, extra) {
+    return '<input type="' + type + '" class="form-control form-control-sm lesson-field" data-field="' + field + '" aria-label="' + row + label
+      + '" value="' + escapeHtml(String(lesson[field] === undefined || lesson[field] === null ? '' : lesson[field])) + '"' + (extra || '') + '>';
+  };
+  var check = function(field, label) {
+    return '<input type="checkbox" class="lesson-check" data-field="' + field + '" aria-label="' + row + label + '"' + (lesson[field] === 'Y' ? ' checked' : '') + '>';
+  };
+  var button = function(call, icon, label, color) {
+    return '<button type="button" class="btn btn-sm btn-icon btn-' + color + '" onclick="' + call + '" title="' + label + '" aria-label="' + row + label + '">'
+      + '<i class="fa ' + icon + '"></i></button>';
+  };
+  var showPages = ' onfocus="showPagePreviewForLesson(' + index + ');"';
 
-  return '<tr data-index="' + index + '">'
-    + '<td class="text-center align-middle">' + (index + 1) + '</td>'
-    + '<td><input type="text" class="form-control form-control-sm lesson-field" data-field="folderName" value="' + escapeHtml(lesson.folderName) + '"></td>'
-    + '<td><input type="text" class="form-control form-control-sm lesson-field" data-field="lessonName" value="' + escapeHtml(lesson.lessonName) + '"></td>'
-    + '<td><input type="text" class="form-control form-control-sm lesson-field" data-field="startPage" value="' + escapeHtml(lesson.startPage) + '" '
-      + 'onfocus="showPagePreviewForLesson(' + index + ');" placeholder="I-1"></td>'
-    + '<td><input type="text" class="form-control form-control-sm lesson-field" data-field="endPage" value="' + escapeHtml(lesson.endPage) + '" '
-      + 'onfocus="showPagePreviewForLesson(' + index + ');" placeholder="I-10"></td>'
-    + '<td class="text-center align-middle"><input type="checkbox" class="lesson-check" data-field="eligibleProgress"' + progressChecked + '></td>'
-    + '<td class="text-center align-middle"><input type="checkbox" class="lesson-check" data-field="eligibleGrading"' + gradingChecked + '></td>'
-    + '<td><input type="number" class="form-control form-control-sm lesson-field" data-field="completionDays" value="' + lesson.completionDays + '" min="0"></td>'
-    + '<td><select class="form-control form-control-sm lesson-field" data-field="lessonType">' + typeOptions + '</select></td>'
-    + '<td><input type="number" class="form-control form-control-sm lesson-field" data-field="serialNumber" value="' + lesson.serialNumber + '" min="0"></td>'
-    + '<td class="text-center align-middle">'
-      + '<button class="btn btn-sm btn-outline-danger" onclick="removeLessonRow(' + index + ');" title="Remove"><i class="fa fa-trash"></i></button> '
-      + '<button class="btn btn-sm btn-outline-secondary" onclick="moveLessonRow(' + index + ',-1);" title="Move Up"><i class="fa fa-arrow-up"></i></button> '
-      + '<button class="btn btn-sm btn-outline-secondary" onclick="moveLessonRow(' + index + ',1);" title="Move Down"><i class="fa fa-arrow-down"></i></button>'
-    + '</td>'
+  return '<tr data-index="' + index + '" class="' + (lesson.lessonType === 'H' ? 'is-heading' : lesson.lessonType === 'T' ? 'is-test' : '') + '">'
+    + '<td class="text-center">' + (index + 1) + '</td>'
+    + '<td>' + input('folderName', 'folder', 'text') + '</td>'
+    + '<td>' + input('lessonName', 'lesson name', 'text') + '</td>'
+    + '<td>' + input('startPage', 'first page', 'text', showPages) + '</td>'
+    + '<td>' + input('endPage', 'last page', 'text', showPages) + '</td>'
+    + '<td class="text-center">' + check('eligibleProgress', 'progress') + '</td>'
+    + '<td class="text-center">' + check('eligibleGrading', 'grading') + '</td>'
+    + '<td>' + input('completionDays', 'days', 'number', ' min="0"') + '</td>'
+    + '<td><select class="form-control form-control-sm lesson-field" data-field="lessonType" aria-label="' + row + 'type">'
+      + LESSON_TYPES.map(function(type) {
+        return '<option value="' + type.code + '"' + (type.code === lesson.lessonType ? ' selected' : '') + '>' + escapeHtml(type.label) + '</option>';
+      }).join('') + '</select></td>'
+    + '<td>' + input('serialNumber', 'number', 'number', ' min="0"') + '</td>'
+    + '<td><div class="book-actions">'
+      + button('moveLessonRow(' + index + ',-1);', 'fa-arrow-up', 'Move up', 'secondary')
+      + button('moveLessonRow(' + index + ',1);', 'fa-arrow-down', 'Move down', 'secondary')
+      + button('removeLessonRow(' + index + ');', 'fa-trash', 'Remove', 'outline-danger')
+    + '</div></td>'
   + '</tr>';
 }
 
@@ -1827,6 +1837,7 @@ function addLessonRow() {
     serialNumber: '' + nextSerial
   });
   renderLessonRows();
+  $('#lessonsTableBody [data-field="lessonName"]').last().trigger('focus');
 }
 
 function addHeaderRow() {
@@ -1843,6 +1854,7 @@ function addHeaderRow() {
     serialNumber: '0'
   });
   renderLessonRows();
+  $('#lessonsTableBody [data-field="lessonName"]').last().trigger('focus');
 }
 
 function addTestRow() {
@@ -1895,19 +1907,14 @@ function showPagePreviewForLesson(index) {
   if (startNum <= 0 || endNum <= 0) return;
 
   var html = '<div class="card"><div class="card-body">'
-    + '<h6><i class="fa fa-eye"></i> Page Preview: ' + escapeHtml(lesson.lessonName || lesson.folderName) + ' (Pages ' + lesson.startPage + ' to ' + lesson.endPage + ')</h6>'
-    + '<div style="display:flex;overflow-x:auto;gap:5px;padding:5px;">';
-
+    + '<h6>Pages ' + escapeHtml(lesson.startPage) + ' to ' + escapeHtml(lesson.endPage) + ': ' + escapeHtml(lesson.lessonName || lesson.folderName) + '</h6>'
+    + '<div class="book-pages">';
   var maxPreview = Math.min(endNum - startNum + 1, 8);
   for (var p = startNum; p < startNum + maxPreview; p++) {
-    var imgUrl = getPageImageUrl(p);
-    html += '<div style="flex-shrink:0;text-align:center;">'
-      + '<img src="' + imgUrl + '" style="height:100px;border:1px solid #ddd;border-radius:3px;cursor:pointer;" onclick="previewPageFullSize(' + p + ');">'
-      + '<div style="font-size:10px;color:#999;">Pg ' + p + '</div>'
-    + '</div>';
+    html += pagePictureHtml(p);
   }
   if ((endNum - startNum + 1) > maxPreview) {
-    html += '<div style="flex-shrink:0;display:flex;align-items:center;padding:0 10px;color:#007bff;">+ ' + ((endNum - startNum + 1) - maxPreview) + ' more</div>';
+    html += '<div class="book-more">and ' + ((endNum - startNum + 1) - maxPreview) + ' more</div>';
   }
   html += '</div></div></div>';
   $('#lessonPagePreview').html(html).show();
@@ -1962,20 +1969,23 @@ function step3Next() {
   collectAndSync();
   computeLessonEndPages();
   if (bookUploadState.lessons.length === 0) {
-    showMessage(true, 'Please add at least one lesson');
+    showLessonsError('Please add at least one lesson.');
     return;
   }
-  var valid = true;
-  for (var i = 0; i < bookUploadState.lessons.length; i++) {
-    var l = bookUploadState.lessons[i];
-    if (!l.folderName || !l.lessonName) {
-      showMessage(true, 'Row ' + (i + 1) + ': Folder name and lesson name are required');
-      valid = false;
-      break;
-    }
+  var empty = $('#lessonsTableBody [data-field="folderName"], #lessonsTableBody [data-field="lessonName"]').filter(function() {
+    return !$.trim(this.value);
+  });
+  $('#lessonsTableBody .is-invalid').removeClass('is-invalid');
+  if (empty.length) {
+    var rows = empty.map(function() { return Number($(this).closest('tr').attr('data-index')) + 1; }).get();
+    rows = rows.filter(function(row, i) { return rows.indexOf(row) === i; });
+    empty.addClass('is-invalid');
+    showLessonsError('The folder or the lesson name is empty in row ' + rows.join(', ') + '.');
+    empty.first().trigger('focus');
+    return;
   }
-  if (!valid) return;
 
+  $('#lessonsError').hide();
   customLoader(true);
   $.ajax({
     url: getBookUploadApiUrl('save-lessons'),
@@ -2003,12 +2013,12 @@ function step3Next() {
           }
         });
       } else {
-        showMessage(true, data.message || 'Failed to save lessons');
+        showLessonsError(data.message || 'The lessons could not be saved. Please try again.');
       }
     },
     error: function() {
       customLoader(false);
-      showMessage(true, 'Error saving lessons');
+      showLessonsError('The lessons could not be saved. Please check your internet connection and click Next again.');
     }
   });
 }
@@ -2016,28 +2026,24 @@ function step3Next() {
 // ===================== STEP 4: LESSON VIDEOS =====================
 
 function buildStep4() {
-  var html =
-    '<div class="p-3">'
-      + '<h5 class="mb-3">Step 4: Upload Lesson Videos <span class="text-muted" style="font-size:13px;">(Optional)</span></h5>'
-      + '<div class="text-center p-3 mb-3" style="border:2px dashed #007bff;border-radius:10px;background:#f8f9fa;" id="videoDropZone">'
-        + '<p class="text-muted mb-2">Drag the book folder here, or choose it, and each video goes to its lesson by the folder name (L1, L5, TP1...). '
-          + '<br>You can also select many videos at once, when their names start with the lesson, such as L5-ESCS-03-V2-1.mp4. '
-          + '<br>You can also add videos to one lesson below, or skip this step.</p>'
-        + '<input type="file" id="bookVideoFolderInput" webkitdirectory multiple style="display:none;" onchange="handleBookVideoFolder(this);">'
-        + '<button type="button" class="btn btn-primary mr-2" onclick="$(\'#bookVideoFolderInput\').click();">'
-          + '<i class="fa fa-folder-open"></i> Choose Book Folder</button>'
-        + '<input type="file" id="bookVideosInput" accept="video/*" multiple style="display:none;" onchange="handleBookVideoFolder(this);">'
-        + '<button type="button" class="btn btn-outline-primary" onclick="$(\'#bookVideosInput\').click();">'
-          + '<i class="fa fa-video-camera"></i> Choose Videos</button>'
+  $('#wizardStep4Container').html(
+    bookStepHead(4, 'Add the videos of the lessons, or click Next to go on without videos. You can also add them after the upload, with Edit.')
+    + '<div class="book-drop" id="videoDropZone">'
+      + '<i class="fa fa-cloud-upload" aria-hidden="true"></i>'
+      + '<h6>Drag the book folder here, or choose it</h6>'
+      + '<div class="book-hint">Each video goes to its lesson by the name of its folder (L1, L5, TP1...). Videos without a folder need the lesson '
+        + 'at the start of their name, such as L5-ESCS-03-V2-1.mp4.</div>'
+      + '<input type="file" id="bookVideoFolderInput" webkitdirectory multiple style="display:none;" onchange="handleBookVideoFolder(this);">'
+      + '<input type="file" id="bookVideosInput" accept="video/*" multiple style="display:none;" onchange="handleBookVideoFolder(this);">'
+      + '<div class="book-actions">'
+        + '<button type="button" class="btn btn-primary" onclick="$(\'#bookVideoFolderInput\').click();"><i class="fa fa-folder-open"></i> Choose Book Folder</button>'
+        + '<button type="button" class="btn btn-outline-primary" onclick="$(\'#bookVideosInput\').click();"><i class="fa fa-video-camera"></i> Choose Videos</button>'
       + '</div>'
-      + '<div id="bookVideoSummary" aria-live="polite"></div>'
-      + '<div id="lessonVideoList"></div>'
-      + '<div class="d-flex justify-content-between mt-3">'
-        + '<button class="btn btn-secondary" onclick="leaveVideoStep(backToStep3);"><i class="fa fa-arrow-left"></i> Back</button>'
-        + '<button class="btn btn-primary" onclick="leaveVideoStep(goToStep5);">Next <i class="fa fa-arrow-right"></i></button>'
-      + '</div>'
-    + '</div>';
-  $('#wizardStep4Container').html(html);
+    + '</div>'
+    + '<div id="bookVideoSummary" class="mt-3" aria-live="polite"></div>'
+    + '<h6 class="mt-3 mb-2">Videos of each lesson</h6>'
+    + '<div id="lessonVideoList"></div>'
+    + bookStepNav('leaveVideoStep(backToStep3);', '<button type="button" class="btn btn-primary" onclick="leaveVideoStep(goToStep5);">Next <i class="fa fa-arrow-right"></i></button>'));
   acceptDroppedFolders(document.getElementById('videoDropZone'), useBookVideos, useBookVideos);
 
   var videoListHtml = '';
@@ -2045,20 +2051,21 @@ function buildStep4() {
     var lesson = bookUploadState.lessons[i];
     if (lesson.lessonType === 'H') continue;
 
-    var typeIcon = getLessonTypeIcon(lesson.lessonType);
     videoListHtml +=
-      '<div class="card mb-2">'
-        + '<div class="card-header p-2 d-flex justify-content-between align-items-center" style="cursor:pointer;background:#f8f9fa;" '
-          + 'onclick="$(\'#videoSection' + i + '\').toggle();">'
-          + '<span><i class="fa ' + typeIcon + '"></i> <b>' + escapeHtml(lesson.folderName) + '</b> - ' + escapeHtml(lesson.lessonName) + '</span>'
-          + '<span class="badge badge-secondary" id="videoCount' + i + '">0 videos</span>'
-        + '</div>'
-        + '<div id="videoSection' + i + '" class="card-body p-2" style="display:none;">'
-          + '<div id="videoList' + i + '" class="mb-2"></div>'
+      '<div class="card book-lesson">'
+        + '<button type="button" class="btn book-lesson-head" id="videoHead' + i + '" aria-expanded="false" aria-controls="videoSection' + i
+          + '" onclick="showVideoSection(' + i + ', !$(\'#videoSection' + i + '\').is(\':visible\'));">'
+          + '<i class="fa ' + getLessonTypeIcon(lesson.lessonType) + '" aria-hidden="true"></i>'
+          + '<span><b>' + escapeHtml(lesson.folderName) + '</b> ' + escapeHtml(lesson.lessonName) + '</span>'
+          + '<span class="badge badge-secondary" id="videoCount' + i + '">No videos</span>'
+          + '<i class="fa fa-chevron-down" aria-hidden="true"></i>'
+        + '</button>'
+        + '<div id="videoSection' + i + '" class="card-body" style="display:none;">'
+          + '<div id="videoList' + i + '"></div>'
           + '<input type="file" id="videoInput' + i + '" accept="video/*" multiple style="display:none;" '
             + 'onchange="handleVideoUpload(' + i + ', this.files);">'
-          + '<button class="btn btn-sm btn-outline-primary" onclick="$(\'#videoInput' + i + '\').click();">'
-            + '<i class="fa fa-upload"></i> Upload Video</button>'
+          + '<button type="button" class="btn btn-sm btn-outline-primary" onclick="$(\'#videoInput' + i + '\').click();">'
+            + '<i class="fa fa-plus"></i> Add Videos</button>'
         + '</div>'
       + '</div>';
   }
@@ -2100,18 +2107,20 @@ var bookVideosSent = 0;
 
 function leaveVideoStep(go) {
   if (bookVideoSending) {
-    showMessage(true, 'Please wait, the videos are still uploading');
+    showBookError('Please wait, the videos are still being uploaded.');
     return;
   }
   // The failed videos are only listed here, so on another step they would be forgotten
   var failed = $('#lessonVideoList .video-failed');
   if (failed.length) {
-    showMessage(true, failed.length + (failed.length === 1 ? ' video has' : ' videos have')
-      + ' failed. Please retry or remove ' + (failed.length === 1 ? 'it' : 'them') + ' before you go on.');
-    failed.closest('.card-body').show();
+    showBookError((failed.length === 1 ? '1 video was' : failed.length + ' videos were')
+      + ' not uploaded. Please click Retry or remove ' + (failed.length === 1 ? 'it' : 'them') + ' before you go on.');
+    failed.closest('.card-body').each(function() { showVideoSection(this.id.replace('videoSection', ''), true); });
     failed[0].scrollIntoView({behavior: 'smooth', block: 'center'});
     return;
   }
+  // It would go on playing on the next step
+  closeLessonVideo();
   go();
 }
 
@@ -2180,7 +2189,7 @@ function handleBookVideoFolder(input) {
 function useBookVideos(files) {
   if (!files.length) return;
   if (bookVideoSending) {
-    showMessage(true, 'Please wait, the videos are still uploading');
+    showBookError('Please wait, the videos are still being uploaded.');
     return;
   }
   var warning = otherBookWarning(files);
@@ -2188,7 +2197,7 @@ function useBookVideos(files) {
     addVideosFromFolder(files);
     return;
   }
-  askBookUpload(warning + 'Are you sure you want to use them?', 'fa-video-camera', function() {
+  askBookUpload(warning + 'Use them all the same?', 'fa-video-camera', function() {
     addVideosFromFolder(files);
   });
 }
@@ -2213,7 +2222,7 @@ function addVideosFromFolder(files) {
   var haveVideos = lessonIndexes.filter(function(i) { return $('#videoList' + i).children().not('.video-failed').length > 0; });
   if (haveVideos.length && !alreadyDone) {
     askBookUpload(haveVideos.map(function(i) { return bookUploadState.lessons[i].folderName; }).join(', ')
-      + ' already have videos. Add the videos of this folder too?', 'fa-video-camera', function() {
+      + (haveVideos.length === 1 ? ' has' : ' have') + ' videos already. Add the new ones too?', 'fa-video-camera', function() {
       sendVideosOfFolder(videos, byLesson, notMatched, alreadyDone);
     });
   } else {
@@ -2226,20 +2235,20 @@ function sendVideosOfFolder(videos, byLesson, notMatched, alreadyDone) {
   var matched = videos.length - notMatched.length - alreadyDone;
   var html = '';
   if (!videos.length) {
-    html = '<div class="alert alert-warning">There are no videos in this selection.</div>';
+    html = '<div class="alert alert-warning">There are no videos (MP4, WEBM or MOV) in what you chose.</div>';
   } else {
-    html = '<div class="alert alert-info"><i class="fa fa-magic"></i> <b>' + (matched || !alreadyDone
-        ? matched + ' videos matched to ' + lessonIndexes.length + ' lessons.' : 'No new videos in this selection.') + '</b>'
-      + (alreadyDone ? ' ' + alreadyDone + ' were already uploaded.' : '')
+    html = '<div class="alert alert-info"><b>' + (matched || !alreadyDone
+        ? bookCount(matched, 'video') + ' for ' + bookCount(lessonIndexes.length, 'lesson') + '.' : 'No new videos.') + '</b>'
+      + (alreadyDone ? ' ' + alreadyDone + (alreadyDone === 1 ? ' was' : ' were') + ' uploaded before.' : '')
       + ' <span id="bookVideoProgress"></span></div>';
     if (notMatched.length) {
-      html += '<div class="alert alert-warning">' + notMatched.length + ' videos have no lesson with their folder name, so they were left out: '
-        + escapeHtml(notMatched.join(', ')) + '</div>';
+      html += '<div class="alert alert-warning"><b>' + bookCount(notMatched.length, 'video') + ' left out,</b> because there is no lesson with this folder name: '
+        + escapeHtml(notMatched.join(', ')) + '. You can add ' + (notMatched.length === 1 ? 'it' : 'them') + ' to a lesson below.</div>';
     }
   }
   $('#bookVideoSummary').html(html);
   lessonIndexes.forEach(function(i) {
-    $('#videoSection' + i).show();
+    showVideoSection(i, true);
     handleVideoUpload(Number(i), byLesson[i]);
   });
 }
@@ -2274,13 +2283,7 @@ function handleVideoUpload(lessonIndex, files) {
     // A video that is sent again keeps its place
     var number = bookVideoNumbers[key] = bookVideoNumbers[key] || highestVideoNumber(lessonIndex) + 1;
     var itemId = 'video_' + lessonIndex + '_new_' + (++bookVideoItemCount);
-    $('#videoList' + lessonIndex).append(
-      '<div id="' + itemId + '" class="d-flex align-items-center mb-1 p-1" style="background:#f0f0f0;border-radius:3px;">'
-        + '<i class="fa fa-video-camera mr-2 text-primary"></i>'
-        + '<span style="flex:1;font-size:13px;">' + escapeHtml(file.name) + ' (' + (file.size / (1024 * 1024)).toFixed(1) + ' MB)</span>'
-        + '<span class="text-muted" style="font-size:12px;">Waiting...</span>'
-      + '</div>'
-    );
+    $('#videoList' + lessonIndex).append(videoRowHtml(itemId, file.name + ' (' + bookFileSize(file) + ')', 'Waiting...'));
     var item = {
       lessonIndex: lessonIndex,
       folderName: lesson.folderName,
@@ -2335,10 +2338,10 @@ function sendNextVideos() {
   $('#videoDropZone button').prop('disabled', bookVideoSending > 0);
   if (!bookVideoSending) {
     var failed = $('#lessonVideoList .video-failed').length;
-    $('#bookVideoProgress').html(bookVideosSent + ' uploaded'
-      + (failed ? ', <b class="text-danger">' + failed + ' failed.</b> '
-        + '<button type="button" class="btn btn-sm btn-primary ml-1" onclick="retryFailedVideos();">'
-          + '<i class="fa fa-refresh"></i> Retry Failed Videos</button>' : '.'));
+    $('#bookVideoProgress').html(bookCount(bookVideosSent, 'video') + ' uploaded.'
+      + (failed ? ' <b class="text-danger">' + bookCount(failed, 'video') + ' failed.</b> '
+        + '<button type="button" class="btn btn-sm btn-primary" onclick="retryFailedVideos();">'
+          + '<i class="fa fa-refresh"></i> Retry Failed Videos</button>' : ''));
     saveBookUploadDraft(false);
     return;
   }
@@ -2364,49 +2367,50 @@ function uploadSingleVideo(item, onDone) {
 
   function showFailed(message) {
     row.addClass('video-failed').children('span').last().html(
-      '<span class="text-danger"><i class="fa fa-times"></i> ' + escapeHtml(message) + '</span> '
-      + '<button type="button" class="btn btn-sm btn-outline-primary ml-1" onclick="retryVideo(\'' + item.itemId + '\');">'
+      '<span class="text-danger"><i class="fa fa-exclamation-circle"></i> ' + escapeHtml(message) + '</span>'
+      + '<button type="button" class="btn btn-sm btn-primary" onclick="retryVideo(\'' + item.itemId + '\');">'
         + '<i class="fa fa-refresh"></i> Retry</button>'
-      + '<button type="button" class="btn btn-sm btn-outline-danger ml-1" title="Remove" aria-label="Remove" onclick="removeFailedVideo(\'' + item.itemId + '\');">'
+      + '<button type="button" class="btn btn-sm btn-icon btn-outline-danger" title="Remove" aria-label="Remove" onclick="removeFailedVideo(\'' + item.itemId + '\');">'
         + '<i class="fa fa-trash"></i></button>');
   }
 
   function finish(data) {
     if (isBookFileSaved(data)) {
       storedName = data.storedFileName || file.name;
-      row.find('span:first').text(storedName + ' (' + (file.size / (1024 * 1024)).toFixed(1) + ' MB)');
-      row.children('span').last().html(
-        '<span class="text-success"><i class="fa fa-check"></i></span> '
-        + '<button class="btn btn-sm btn-outline-danger ml-1" onclick="deleteVideo(' + item.lessonIndex + ',\'' + escapeHtml(storedName) + '\',\'' + item.itemId + '\');">'
-          + '<i class="fa fa-trash"></i></button>'
-      );
+      row.find('span:first').text(storedName + ' (' + bookFileSize(file) + ')');
+      row.children('span').last().html(savedVideoHtml(item.lessonIndex, storedName, item.itemId));
     } else {
-      showFailed(data.message || 'Failed');
+      showFailed(data.message || 'Not uploaded');
     }
     updateVideoCount(item.lessonIndex);
     onDone(storedName);
   }
 
+  sendVideoFile(item, function(text) { row.children('span').last().text(text); }, finish);
+}
+
+// Sends the file of the item. A second call with the same item goes on where the first one stopped.
+function sendVideoFile(item, onStatus, onAnswer) {
+  var file = item.file;
+  var fields = {
+    sessionId: item.sessionId,
+    courseCode: item.courseCode,
+    courseName: item.courseName,
+    lessonFolder: item.folderName,
+    videoNumber: item.number
+  };
+
   function sendBigVideo() {
     var isRetry = item.sentPieces.count > 0;
     sendInPieces(file, function(sent) {
-      row.children('span').last().text('Uploading ' + Math.floor(sent * 100 / file.size) + '%');
+      onStatus('Uploading ' + Math.floor(sent * 100 / file.size) + '%');
     }, function(data) {
       if (!isBookFileSaved(data)) {
-        finish(data);
+        onAnswer(data);
         return;
       }
-      row.children('span').last().text('Saving...');
-      sendBookFile('finish-video', {
-        sessionId: item.sessionId,
-        courseCode: item.courseCode,
-        courseName: item.courseName,
-        lessonFolder: item.folderName,
-        videoNumber: item.number,
-        uploadId: data.uploadId,
-        size: file.size,
-        fileName: file.name
-      }, function(answer) {
+      onStatus('Saving...');
+      sendBookFile('finish-video', $.extend({uploadId: data.uploadId, size: file.size, fileName: file.name}, fields), function(answer) {
         if (answer.sendAgain) {
           // The server does not have the pieces any more
           item.sentPieces = {};
@@ -2415,7 +2419,7 @@ function uploadSingleVideo(item, onDone) {
             return;
           }
         }
-        finish(answer);
+        onAnswer(answer);
       });
     }, item.sentPieces);
   }
@@ -2423,19 +2427,13 @@ function uploadSingleVideo(item, onDone) {
   if (file.size > BOOK_PIECE_SIZE) {
     sendBigVideo();
   } else {
-    sendBookFile('upload-video', {
-      file: file,
-      sessionId: item.sessionId,
-      courseCode: item.courseCode,
-      courseName: item.courseName,
-      lessonFolder: item.folderName,
-      videoNumber: item.number
-    }, finish);
+    sendBookFile('upload-video', $.extend({file: file}, fields), onAnswer);
   }
 }
 
 function isBookFileSaved(data) {
-  return data.status === 'Success' || data.status === 'SUCCESS';
+  // The LMS writes "success"
+  return String(data.status).toUpperCase() === 'SUCCESS';
 }
 
 // onAnswer always gets an answer; httpStatus is only there when the request itself failed
@@ -2454,7 +2452,8 @@ function postBookFile(action, fields, onAnswer) {
     timeout: 1800000,
     success: onAnswer,
     error: function(xhr) {
-      onAnswer({httpStatus: xhr.status, message: xhr.status === 413 ? 'Too big for the server' : 'Error'});
+      onAnswer({httpStatus: xhr.status, message: xhr.status === 413 ? 'The file is too big for the server'
+        : xhr.status ? 'The server had a problem' : 'No connection to the server'});
     }
   });
 }
@@ -2507,33 +2506,74 @@ function sendInPieces(file, onProgress, onAnswer, sentPieces) {
 
 function deleteVideo(lessonIndex, fileName, itemId) {
   var lesson = bookUploadState.lessons[lessonIndex];
-  $.ajax({
-    url: getBookUploadApiUrl('delete-video'),
-    type: 'POST',
-    contentType: APPLICATION_JSON_VALUE,
-    data: JSON.stringify({
-      sessionId: bookUploadState.sessionId,
-      courseCode: bookUploadState.courseCode,
-      courseName: bookUploadState.courseName,
-      lessonFolder: lesson.folderName,
-      fileName: fileName
-    }),
-    success: function(data) {
-      if (data.status === 'Success' || data.status === 'SUCCESS') {
-        Object.keys(bookVideosDone).forEach(function(key) {
-          if (bookVideosDone[key] === lesson.folderName + '/' + fileName) delete bookVideosDone[key];
-        });
-        $('#' + itemId).remove();
-        updateVideoCount(lessonIndex);
-        scheduleBookUploadDraftSave();
-      }
-    }
+  askBookUpload('Remove the video ' + fileName + ' from ' + lesson.folderName + '?', 'fa-trash', function() {
+    var failed = function(message) {
+      showBookError(message || 'The video could not be removed. Please try again.');
+    };
+    $.ajax({
+      url: getBookUploadApiUrl('delete-video'),
+      type: 'POST',
+      contentType: APPLICATION_JSON_VALUE,
+      data: JSON.stringify({
+        sessionId: bookUploadState.sessionId,
+        courseCode: bookUploadState.courseCode,
+        courseName: bookUploadState.courseName,
+        lessonFolder: lesson.folderName,
+        fileName: fileName
+      }),
+      success: function(data) {
+        if (data.status === 'Success' || data.status === 'SUCCESS') {
+          Object.keys(bookVideosDone).forEach(function(key) {
+            if (bookVideosDone[key] === lesson.folderName + '/' + fileName) delete bookVideosDone[key];
+          });
+          $('#' + itemId).remove();
+          updateVideoCount(lessonIndex);
+          scheduleBookUploadDraftSave();
+        } else {
+          failed(data.message);
+        }
+      },
+      error: function() { failed(); }
+    });
   });
+}
+
+function getBookVideoUrl(lessonFolder, fileName) {
+  return getBookUploadApiUrl('video') + '?' + $.param({
+    sessionId: bookUploadState.sessionId, courseCode: bookUploadState.courseCode,
+    courseName: bookUploadState.courseName, lessonFolder: lessonFolder, fileName: fileName
+  });
+}
+
+function playVideoButtonHtml(lessonIndex, fileName) {
+  return '<button type="button" class="btn btn-sm btn-outline-primary play-video" data-file="' + escapeHtml(fileName)
+    + '" onclick="toggleLessonVideo(this, ' + lessonIndex + ');"><i class="fa fa-play"></i> Play</button>';
+}
+
+function closeLessonVideo() {
+  $('#lessonVideoList .video-player').remove();
+  $('#lessonVideoList .play-video').html('<i class="fa fa-play"></i> Play');
+}
+
+// Opens the player in the row of the video, or closes it. Only one is open at a time.
+function toggleLessonVideo(button, lessonIndex) {
+  var row = $(button).closest('[id^="video_"]');
+  var isOpen = row.children('.video-player').length > 0;
+  closeLessonVideo();
+  if (isOpen) return;
+
+  $(button).html('<i class="fa fa-times"></i> Close');
+  var player = $('<div class="video-player"><video controls autoplay></video></div>');
+  player.children('video').on('error', function() {
+    player.html('<span class="text-danger">This video cannot be played. Please check the file, or upload it again as MP4.</span>');
+  }).attr('src', getBookVideoUrl(bookUploadState.lessons[lessonIndex].folderName, $(button).attr('data-file')));
+  row.append(player);
 }
 
 function updateVideoCount(lessonIndex) {
   var count = $('#videoList' + lessonIndex).children().not('.video-failed').length;
-  $('#videoCount' + lessonIndex).text(count + ' video' + (count !== 1 ? 's' : ''));
+  $('#videoCount' + lessonIndex).text(count ? bookCount(count, 'video') : 'No videos')
+    .toggleClass('badge-success', count > 0).toggleClass('badge-secondary', count === 0);
 }
 
 // ===================== STEP 5: PREVIEW & UPLOAD =====================
@@ -2545,17 +2585,18 @@ function goToStep5() {
 
 function buildStep5() {
   bookUploadState.uploadDone = false;
-  var html =
-    '<div class="p-3">'
-      + '<h5 class="mb-3">Step 5: Preview & Upload</h5>'
-      + '<div id="previewContent"><div class="text-center p-4"><i class="fa fa-spinner fa-spin fa-2x"></i><br/>Loading preview...</div></div>'
-      + '<div class="d-flex justify-content-between mt-3">'
-        + '<button class="btn btn-secondary" onclick="showStep(4);"><i class="fa fa-arrow-left"></i> Back</button>'
-        + '<button class="btn btn-success btn-lg" id="confirmUploadBtn" onclick="confirmUpload();" disabled>'
-          + '<i class="fa fa-cloud-upload"></i> Confirm & Upload to LMS</button>'
-      + '</div>'
-    + '</div>';
-  $('#wizardStep5Container').html(html);
+  $('#wizardStep5Container').html(
+    bookStepHead(5, 'Check the book. Preview Book shows the pages and videos as students will see them.')
+    + '<div id="previewContent">' + bookListNote('Loading the book...') + '</div>'
+    + bookStepNav('showStep(4);', '<div class="book-actions">'
+      + '<button type="button" class="btn btn-outline-primary" id="previewBookBtn" disabled><i class="fa fa-eye"></i> Preview Book</button>'
+      + '<button type="button" class="btn btn-success" id="confirmUploadBtn" onclick="confirmUpload();" disabled>'
+        + '<i class="fa fa-cloud-upload"></i> Upload to LMS</button></div>'));
+
+  function failed(message) {
+    $('#previewContent').html('<div class="alert alert-danger" role="alert"><b>The book could not be loaded.</b> ' + escapeHtml(message || 'Please try again.')
+      + '<div class="mt-2"><button type="button" class="btn btn-sm btn-primary" onclick="buildStep5();"><i class="fa fa-refresh"></i> Try Again</button></div></div>');
+  }
 
   $.ajax({
     url: getBookUploadApiUrl('preview'),
@@ -2569,127 +2610,88 @@ function buildStep5() {
     success: function(data) {
       if (data.status === 'SUCCESS') {
         renderPreviewContent(data);
+        $('#previewBookBtn').prop('disabled', false).on('click', function() { openBookPreview(data); });
         $('#confirmUploadBtn').prop('disabled', false);
         resumeLmsUpload();
       } else {
-        $('#previewContent').html('<div class="alert alert-danger">Failed to load preview: ' + (data.message || '') + '</div>');
+        failed(data.message);
       }
     },
-    error: function() {
-      $('#previewContent').html('<div class="alert alert-danger">Error loading preview</div>');
-    }
+    error: function() { failed(); }
   });
 }
 
 function renderPreviewContent(data) {
-  var thumbUrl = getThumbnailUrl();
+  var lessons = data.lessons || [];
+  var isThere = function(there) {
+    return there ? '<span class="text-success"><i class="fa fa-check-circle"></i> Ready</span>'
+      : '<span class="text-danger"><i class="fa fa-times-circle"></i> Missing</span>';
+  };
+  var yesNo = function(value) {
+    return value === 'Y' ? '<i class="fa fa-check text-success" aria-hidden="true"></i><span class="sr-only">Yes</span>' : 'No';
+  };
+  var videoCount = lessons.reduce(function(sum, lesson) { return sum + (lesson.resources || []).length; }, 0);
 
-  var html =
+  $('#previewContent').html(
     '<div class="row mb-3">'
-      + '<div class="col-md-3 text-center">'
-        + '<img src="' + thumbUrl + '" style="max-width:100%;max-height:250px;border:2px solid #ddd;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.1);">'
-      + '</div>'
-      + '<div class="col-md-9">'
-        + '<table class="table table-sm" style="font-size:13px;">'
-          + '<tr><td style="width:150px;"><b>Course Code</b></td><td>' + escapeHtml(data.courseCode) + '</td></tr>'
-          + '<tr><td><b>Course Name</b></td><td>' + escapeHtml(data.courseName) + '</td></tr>'
-          + '<tr><td><b>Course Folder</b></td><td><code>' + escapeHtml(data.courseFolder) + '</code></td></tr>'
-          + '<tr><td><b>Book PDF</b></td><td>' + (data.hasBookPdf ? '<span class="text-success"><i class="fa fa-check-circle"></i> Present</span>' : '<span class="text-danger"><i class="fa fa-times-circle"></i> Missing</span>') + '</td></tr>'
-          + '<tr><td><b>Thumbnail</b></td><td>' + (data.hasThumb ? '<span class="text-success"><i class="fa fa-check-circle"></i> Present</span>' : '<span class="text-danger"><i class="fa fa-times-circle"></i> Missing</span>') + '</td></tr>'
-          + '<tr><td><b>Page Index</b></td><td>' + (data.hasPageTxt ? '<span class="text-success"><i class="fa fa-check-circle"></i> Present</span>' : '<span class="text-danger"><i class="fa fa-times-circle"></i> Missing</span>') + '</td></tr>'
-          + '<tr><td><b>Book Pages</b></td><td>' + data.pageCount + ' PNG images</td></tr>'
-          + '<tr><td><b>Lessons</b></td><td>' + (data.lessons ? data.lessons.length : 0) + ' entries</td></tr>'
-        + '</table>'
-      + '</div>'
-    + '</div>';
-
-  if (data.lessons && data.lessons.length > 0) {
-    html += '<h6 class="mb-2"><i class="fa fa-list"></i> Lesson Structure</h6>'
-      + '<div style="overflow-x:auto;">'
-      + '<table class="table table-bordered table-sm" style="font-size:12px;">'
-        + '<thead class="thead-light">'
-          + '<tr><th>#</th><th>Folder</th><th>Lesson Name</th><th>Pages</th><th>Type</th><th>Progress</th><th>Grading</th><th>Days</th><th>Resources</th></tr>'
-        + '</thead><tbody>';
-
-    for (var i = 0; i < data.lessons.length; i++) {
-      var lesson = data.lessons[i];
-      var typeIcon = getLessonTypeIcon(lesson.lessonType);
-      var typeLabel = getLessonTypeLabel(lesson.lessonType);
-      var bgColor = lesson.lessonType === 'H' ? '#fff3cd' : (lesson.lessonType === 'T' ? '#f8d7da' : '');
-      var resources = lesson.resources || [];
-      var resourceHtml = resources.length > 0 ? resources.join(', ') : '<span class="text-muted">-</span>';
-
-      html += '<tr style="background:' + bgColor + ';">'
-        + '<td>' + (i + 1) + '</td>'
-        + '<td><code>' + escapeHtml(lesson.folderName) + '</code></td>'
-        + '<td><i class="fa ' + typeIcon + '"></i> ' + escapeHtml(lesson.lessonName) + '</td>'
-        + '<td>' + escapeHtml(lesson.startPage) + ' ~ ' + escapeHtml(lesson.endPage) + '</td>'
-        + '<td><span class="badge badge-secondary">' + typeLabel + '</span></td>'
-        + '<td class="text-center">' + (lesson.eligibleProgress === 'Y' ? '<i class="fa fa-check text-success"></i>' : '-') + '</td>'
-        + '<td class="text-center">' + (lesson.eligibleGrading === 'Y' ? '<i class="fa fa-check text-success"></i>' : '-') + '</td>'
-        + '<td>' + lesson.completionDays + '</td>'
-        + '<td style="font-size:11px;">' + resourceHtml + '</td>'
-      + '</tr>';
-    }
-    html += '</tbody></table></div>';
-  }
-
-  html += '<div class="mt-3 p-2" style="background:#f8f9fa;border-radius:5px;">'
-    + '<label><b>Upload options:</b></label><br/>'
-    + '<label class="mr-3"><input type="checkbox" id="optResourceUpload" checked> Upload resources to AWS</label>'
-  + '</div>';
-
-  $('#previewContent').html(html);
+      + '<div class="col-md-3 text-center mb-3"><img src="' + getThumbnailUrl() + '" alt="Thumbnail of the book" class="book-cover"></div>'
+      + '<div class="col-md-9"><dl class="book-facts">'
+        + bookFactHtml('Course code', escapeHtml(data.courseCode))
+        + bookFactHtml('Course name', escapeHtml(data.courseName))
+        + bookFactHtml('PDF', isThere(data.hasBookPdf))
+        + bookFactHtml('Thumbnail', isThere(data.hasThumb))
+        + bookFactHtml('List of lessons', isThere(data.hasPageTxt))
+        + bookFactHtml('Pages', escapeHtml(String(data.pageCount)))
+        + bookFactHtml('Lessons', String(lessons.length))
+        + bookFactHtml('Videos', videoCount ? String(videoCount) : 'None')
+      + '</dl></div>'
+    + '</div>'
+    + (lessons.length ? '<h6 class="mb-2">Lessons</h6><div class="book-table"><table>'
+      + '<thead><tr><th>#</th><th>Folder</th><th>Lesson name</th><th>Pages</th><th>Type</th><th>Progress</th><th>Grading</th><th>Days</th><th>Videos</th></tr></thead><tbody>'
+      + lessons.map(function(lesson, i) {
+        return '<tr class="' + (lesson.lessonType === 'H' ? 'is-heading' : lesson.lessonType === 'T' ? 'is-test' : '') + '">'
+          + '<td>' + (i + 1) + '</td>'
+          + '<td>' + escapeHtml(lesson.folderName) + '</td>'
+          + '<td>' + escapeHtml(lesson.lessonName) + '</td>'
+          + '<td style="white-space:nowrap;">' + (lesson.startPage ? escapeHtml(lesson.startPage) + ' to ' + escapeHtml(lesson.endPage) : '') + '</td>'
+          + '<td>' + escapeHtml(getLessonTypeLabel(lesson.lessonType)) + '</td>'
+          + '<td>' + yesNo(lesson.eligibleProgress) + '</td>'
+          + '<td>' + yesNo(lesson.eligibleGrading) + '</td>'
+          + '<td>' + escapeHtml(String(lesson.completionDays)) + '</td>'
+          + '<td>' + ((lesson.resources || []).map(escapeHtml).join('<br>') || 'None') + '</td>'
+        + '</tr>';
+      }).join('') + '</tbody></table></div>' : '')
+    + '<div class="book-option"><input type="checkbox" id="optResourceUpload" checked>'
+      + '<div><label for="optResourceUpload">Upload the files too (pages, videos and thumbnail)</label>'
+        + '<div class="book-hint">Keep this on. Turn it off only when the files of this book are on the server already.</div></div></div>');
 }
 
 function renderDomainCopyProgress(data) {
   if (!data.domainCopyProgress || !data.domainCopyProgress.length) {
     return '';
   }
-  bookUploadState.sourceCourseId = data.sourceCourseId || bookUploadState.sourceCourseId;
-  bookUploadState.domain2CourseId = data.domain2CourseId || bookUploadState.domain2CourseId;
-  bookUploadState.domain5CourseId = data.domain5CourseId || bookUploadState.domain5CourseId;
+  // The names of the steps come from the server and are saved with the older uploads too
+  var places = {DOMAIN_1_UPLOAD: 'Domain 1', DOMAIN_2_COPY: 'Domain 2 (copy)', DOMAIN_5_COPY: 'Domain 5 (copy)'};
+  var states = {
+    SUCCESS: {label: 'Done', color: 'success'},
+    FAILED: {label: 'Failed', color: 'danger'},
+    SKIPPED: {label: 'Not started', color: 'secondary'}
+  };
+  return '<h6 class="mb-2">Where the book is</h6><div class="list-group" id="domainCopyProgressList">'
+    + data.domainCopyProgress.map(function(step) {
+      var state = states[step.status] || {label: 'Waiting', color: 'secondary'};
+      return '<div class="list-group-item"><div class="book-row"><div class="book-row-text">'
+          + '<b>' + escapeHtml(places[step.step] || step.label || step.step) + '</b>'
+          + (step.courseId ? ' <span class="book-hint">Course ID ' + escapeHtml(String(step.courseId)) + '</span>' : '')
+          + (step.message && step.status !== 'SUCCESS' ? '<div>' + escapeHtml(step.message) + '</div>' : '')
+        + '</div><span class="badge badge-' + state.color + '">' + state.label + '</span></div></div>';
+    }).join('') + '</div>';
+}
 
-  var html = '<div class="mt-3"><h6><i class="fa fa-sitemap"></i> Domain Copy Progress</h6>'
-    + '<div class="list-group" id="domainCopyProgressList">';
-  for (var i = 0; i < data.domainCopyProgress.length; i++) {
-    var step = data.domainCopyProgress[i];
-    var icon = 'fa-clock-o text-muted';
-    var badge = 'badge-secondary';
-    if (step.status === 'SUCCESS') {
-      icon = 'fa-check-circle text-success';
-      badge = 'badge-success';
-    } else if (step.status === 'FAILED') {
-      icon = 'fa-times-circle text-danger';
-      badge = 'badge-danger';
-    } else if (step.status === 'SKIPPED') {
-      icon = 'fa-minus-circle text-muted';
-      badge = 'badge-secondary';
-    }
-    html += '<div class="list-group-item py-2">'
-      + '<div class="d-flex justify-content-between align-items-center">'
-        + '<span><i class="fa ' + icon + '"></i> ' + escapeHtml(step.label || step.step) + '</span>'
-        + '<span class="badge ' + badge + '">' + escapeHtml(step.status) + '</span>'
-      + '</div>';
-    if (step.courseId) {
-      html += '<small class="text-muted">Course ID: ' + step.courseId + '</small><br/>';
-    }
-    if (step.message) {
-      html += '<small>' + escapeHtml(step.message) + '</small>';
-    }
-    html += '</div>';
-  }
-  html += '</div>';
-
-  var hasFailedCopy = data.domainCopyProgress.some(function(s) {
-    return s.status === 'FAILED' || s.status === 'SKIPPED';
-  });
-  if (hasFailedCopy && bookUploadState.sourceCourseId) {
-    html += '<button class="btn btn-warning btn-sm mt-2" id="retryDomainCopyBtn" onclick="retryDomainCopy();">'
-      + '<i class="fa fa-refresh"></i> Retry Failed Domain Copies (2 &amp; 5)</button>';
-  }
-  html += '</div>';
-  return html;
+// The server knows what is done already, so this goes on where the upload failed
+function showRetryUploadButton() {
+  $('#confirmUploadBtn').prop('disabled', false).attr('onclick', 'confirmUploadFinal();')
+    .html('<i class="fa fa-refresh"></i> Try Again');
 }
 
 function handleUploadResponse(data) {
@@ -2698,79 +2700,54 @@ function handleUploadResponse(data) {
   updateWizardStepsBar();
   var isFullSuccess = data.status === 'Success' || data.status === 'SUCCESS';
   var isPartial = data.status === 'PARTIAL_SUCCESS';
+  scrollToBookPage();
 
   if (isFullSuccess || isPartial) {
-    var alertClass = isFullSuccess ? 'alert-success' : 'alert-warning';
-    var title = isFullSuccess ? 'Upload Successful!' : 'Partial Success — Action Required';
-    var icon = isFullSuccess ? 'fa-check-circle' : 'fa-exclamation-triangle';
-
     $('#previewContent').html(
-      '<div class="alert ' + alertClass + ' text-center">'
-        + '<i class="fa ' + icon + '" style="font-size:48px;"></i>'
-        + '<h4 class="mt-2">' + title + '</h4>'
-        + '<p>' + escapeHtml(data.message || '') + '</p>'
-      + '</div>'
+      (isFullSuccess
+        ? bookResultHtml('success', 'fa-check-circle', 'The book is uploaded', 'It is in Domain 1, 2 and 5. To change its videos, lessons or thumbnail, use Edit in the list of uploaded books.')
+        : bookResultHtml('warning', 'fa-exclamation-triangle', 'The book is not in every domain yet', 'It is in Domain 1, but a copy failed. Click Try Again: only what is missing is done.'))
       + renderDomainCopyProgress(data)
     );
 
     if (isFullSuccess) {
-      $('#confirmUploadBtn').html('<i class="fa fa-check"></i> Upload Complete')
-        .removeClass('btn-success').addClass('btn-outline-success');
+      $('#previewBookBtn, #wizardStep5Container .book-back').remove();
+      $('#confirmUploadBtn').prop('disabled', false).removeClass('btn-success').addClass('btn-primary').attr('onclick', 'startNewBookUpload();')
+        .html('<i class="fa fa-plus"></i> Upload Another Book');
     } else {
-      $('#confirmUploadBtn').prop('disabled', false)
-        .html('<i class="fa fa-cloud-upload"></i> Retry Upload');
+      showRetryUploadButton();
     }
     loadBookUploadDraftsList();
     loadBookUploadResultsList();
     return;
   }
 
-  if (data.status === 'VALIDATION_FAILED') {
-    $('#previewContent').prepend(
-      '<div class="alert alert-warning upload-error">'
-        + '<i class="fa fa-exclamation-triangle"></i> <b>Validation Failed:</b> ' + escapeHtml(data.message || '')
-      + '</div>'
-    );
-  } else {
-    $('#previewContent').prepend(
-      '<div class="alert alert-danger upload-error"><i class="fa fa-times-circle"></i> ' + escapeHtml(data.message || 'Upload failed') + '</div>'
-    );
-  }
-  $('#confirmUploadBtn').prop('disabled', false).html('<i class="fa fa-cloud-upload"></i> Retry Upload');
-  $('#retryDomainCopyBtn').prop('disabled', false)
-    .html('<i class="fa fa-refresh"></i> Retry Failed Domain Copies (2 &amp; 5)');
+  var steps = data.failedStep
+    ? lmsUploadStepsHtml(data.failedStep, 'fa-times-circle', '')
+      + '<div class="mt-2">Try Again goes on from the step that failed. Files that were sent already are not sent again.</div>'
+    : '';
+  var mustBeCorrected = data.status === 'VALIDATION_FAILED';
+  $('#previewContent').prepend($(bookResultHtml(mustBeCorrected ? 'warning' : 'danger', mustBeCorrected ? 'fa-exclamation-triangle' : 'fa-times-circle',
+    mustBeCorrected ? 'Something in the book must be corrected first' : 'The book was not uploaded',
+    String(data.message || 'Please try again.').replace(/^Validation failed: /, ''), steps)).addClass('upload-error'));
+  showRetryUploadButton();
   loadBookUploadResultsList();
 }
 
-function retryDomainCopy() {
-  if (!bookUploadState.sourceCourseId) {
-    showMessage(true, 'Source course ID not available. Cannot retry.');
-    return;
-  }
-  $('#retryDomainCopyBtn').prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Retrying...');
-
-  startLmsUpload('retry-domain-copy', {
-    sourceCourseId: bookUploadState.sourceCourseId,
-    domain2CourseId: bookUploadState.domain2CourseId,
-    sessionId: bookUploadState.sessionId,
-    courseCode: bookUploadState.courseCode,
-    courseName: bookUploadState.courseName,
-    domainId: bookUploadState.domainId
-  });
-}
-
 function confirmUpload() {
-  askBookUpload('Are you sure you want to upload this course to the LMS? This action cannot be undone.',
-    'fa-cloud-upload', confirmUploadFinal);
+  askBookUpload('Upload ' + bookUploadState.courseCode + ' (' + bookUploadState.courseName + ') to the LMS now? '
+    + 'You can still change its videos, lessons and thumbnail later.', 'fa-cloud-upload', confirmUploadFinal);
 }
 
 function confirmUploadFinal() {
-  startLmsUpload('confirm-upload', {
-    sessionId: bookUploadState.sessionId,
+  // The option is not on the page any more when only the copies are left
+  var resourceOption = $('#optResourceUpload');
+  startLmsUpload({
+    sessionId: bookUploadState.sessionId || '',
     courseCode: bookUploadState.courseCode,
     courseName: bookUploadState.courseName,
     domainid: bookUploadState.domainId,
-    resourceUpload: $('#optResourceUpload').is(':checked')
+    resourceUpload: !resourceOption.length || resourceOption.is(':checked')
   });
 }
 
@@ -2779,16 +2756,16 @@ var LMS_UPLOAD_STEPS = [
   {key: 'FILES', label: 'Preparing the book files'},
   {key: 'CHECK', label: 'Checking the book'},
   {key: 'LESSONS', label: 'Saving the course, lessons and videos'},
-  {key: 'PAGES', label: 'Uploading the page images'},
-  {key: 'COPY', label: 'Copying the course to Domain 2 and 5'}
+  {key: 'PAGES', label: 'Uploading the pages'},
+  {key: 'COPY', label: 'Copying the book to Domain 2 and 5'}
 ];
 
 // The server answers at once and uploads in the background. Starting a course that is being uploaded
 // already does not upload it twice: the server answers with the upload that is running.
-function startLmsUpload(path, request) {
+function startLmsUpload(request) {
   $('#confirmUploadBtn').prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Uploading...');
   $.ajax({
-    url: getBookUploadApiUrl(path),
+    url: getBookUploadApiUrl('confirm-upload'),
     type: 'POST',
     contentType: APPLICATION_JSON_VALUE,
     timeout: 60000,
@@ -2819,6 +2796,8 @@ function resumeLmsUpload() {
       if (bookUploadState.courseCode !== courseCode || $('#lmsUploadProgress').length) return;
       if (data.status === 'PROCESSING') {
         followLmsUpload(data);
+      } else if (data.failedStep && data.status !== 'PARTIAL_SUCCESS' && data.sessionId === bookUploadState.sessionId) {
+        handleUploadResponse(data);
       } else {
         checkStoredUploadResultForCurrentCourse();
       }
@@ -2834,6 +2813,7 @@ function followLmsUpload(started) {
   $('#previewContent').prepend(box);
   $('#confirmUploadBtn').prop('disabled', true).html('<i class="fa fa-spinner fa-spin"></i> Uploading...');
   renderLmsUploadProgress(box, started);
+  scrollToBookPage();
 
   waitForBookUploadJob({
     job: 'upload',
@@ -2849,27 +2829,153 @@ function followLmsUpload(started) {
     onError: function(message, data) {
       handleUploadResponse(data.status && data.status !== 'PROCESSING' ? data : {
         status: 'FAILED',
-        message: 'The server is not answering. The upload may still be running: open Step 5 again to see its status.'
+        message: 'The server is not answering. The upload may still be running, so please look at the list of uploaded books in a few minutes before you try again.'
       });
     }
   });
 }
 
+function lmsUploadStepIndex(key) {
+  return Math.max(0, LMS_UPLOAD_STEPS.map(function(step) { return step.key; }).indexOf(key));
+}
+
+function lmsUploadStepsHtml(currentKey, currentIcon, currentCount) {
+  var current = lmsUploadStepIndex(currentKey);
+  return '<ul class="book-jobs">' + LMS_UPLOAD_STEPS.map(function(step, index) {
+    var icon = index < current ? 'fa-check-circle' : index === current ? currentIcon : 'fa-circle-o';
+    return '<li' + (index === current ? ' class="font-weight-bold"' : '') + '><i class="fa ' + icon + '" aria-hidden="true"></i> ' + step.label
+      + (index === current ? currentCount : '') + '</li>';
+  }).join('') + '</ul>';
+}
+
 function renderLmsUploadProgress(box, data) {
-  var keys = LMS_UPLOAD_STEPS.map(function(step) { return step.key; });
-  var current = Math.max(0, keys.indexOf(data.step));
   var seconds = data.seconds || 0;
-  var html = '<div class="d-flex justify-content-between mb-2">'
-    + '<b>Uploading to the LMS: step ' + (current + 1) + ' of ' + keys.length + '</b>'
-    + '<span>' + Math.floor(seconds / 60) + ' min ' + (seconds % 60) + ' s</span></div>';
-  LMS_UPLOAD_STEPS.forEach(function(step, index) {
-    var icon = index < current ? 'fa-check-circle text-success'
-      : index === current ? 'fa-spinner fa-spin' : 'fa-circle-o text-muted';
-    html += '<div class="' + (index === current ? 'font-weight-bold' : '') + '">'
-      + '<i class="fa ' + icon + '" style="width:20px;"></i> ' + step.label + '</div>';
+  var count = data.total ? ': ' + data.done + ' of ' + data.total + ' files' : '';
+  box.html('<div class="book-row">'
+      + '<b>Uploading to the LMS: step ' + (lmsUploadStepIndex(data.step) + 1) + ' of ' + LMS_UPLOAD_STEPS.length + '</b>'
+      + '<span>' + bookTime(seconds) + '</span></div>'
+    + lmsUploadStepsHtml(data.step, 'fa-spinner fa-spin', count)
+    + '<div class="mt-2">You can close this page, the upload goes on. The result is then in the list of uploaded books.</div>');
+}
+
+// The book as students will see it: pages, lessons and videos. Everything comes from the draft,
+// unless data brings its own pageUrl(label) and videoUrl(lesson, fileName).
+function openBookPreview(data) {
+  var labels = data.pageLabels || [];
+  var lessons = data.lessons || [];
+  var total = labels.length || bookUploadState.totalPages;
+  // "i-07" and "I-7" are the same page
+  var sameName = function(label) { return String(label).trim().toLowerCase().replace(/(^|\D)0+(?=\d)/g, '$1'); };
+  var names = labels.map(sameName);
+  var firstPages = lessons.map(function(lesson) { return names.indexOf(sameName(lesson.startPage)) + 1; });
+  var page = 1;
+  var lessonShown = -1;
+
+  function warningsOf(lesson, index) {
+    var warnings = [];
+    var hasVideos = (lesson.resources || []).length > 0;
+    if (labels.length && lesson.startPage && !firstPages[index]) warnings.push('Page ' + lesson.startPage + ' is not in the book');
+    if (lesson.lessonType === 'L' && !hasVideos) warnings.push('This lesson has no video');
+    if (hasVideos && (lesson.eligibleProgress !== 'Y' || lesson.eligibleGrading !== 'Y')) {
+      warnings.push('Students will not see the videos: Progress and Grading must both be on');
+    }
+    return warnings;
+  }
+
+  var warningCount = 0;
+  var list = lessons.map(function(lesson, index) {
+    var warnings = warningsOf(lesson, index);
+    var videos = (lesson.resources || []).length;
+    warningCount += warnings.length;
+    return '<button type="button" class="list-group-item list-group-item-action py-2 text-left" data-lesson="' + index + '">'
+      + '<b>' + escapeHtml(lesson.lessonName) + '</b><br/>'
+      + '<small>' + (lesson.startPage ? 'Pages ' + escapeHtml(lesson.startPage) + ' to ' + escapeHtml(lesson.endPage) : 'Heading')
+        + (videos ? ', ' + bookCount(videos, 'video') : '') + '</small>'
+      + warnings.map(function(warning) {
+        return '<small class="d-block text-danger"><i class="fa fa-exclamation-triangle"></i> ' + escapeHtml(warning) + '</small>';
+      }).join('')
+    + '</button>';
+  }).join('');
+
+  $('#bookPreviewModal').remove();
+  var modal = $(
+    '<div class="modal fade book-modal" id="bookPreviewModal" tabindex="-1" role="dialog" aria-labelledby="bookPreviewTitle">'
+      + '<div class="modal-dialog modal-lg" style="max-width:1100px;width:95%;"><div class="modal-content">'
+        + '<div class="modal-header"><h5 id="bookPreviewTitle">Preview: ' + escapeHtml(data.courseName) + '</h5>'
+          + '<button type="button" class="close" data-dismiss="modal" aria-label="Close">&times;</button></div>'
+        + '<div class="modal-body">'
+          + (warningCount ? '<div class="alert alert-warning"><b>' + bookCount(warningCount, 'thing')
+            + ' to check,</b> marked in red in the list of lessons.</div>' : '')
+          + '<div class="row">'
+            + '<div class="col-md-4 mb-3"><div class="list-group" style="max-height:70vh;overflow-y:auto;">' + list + '</div></div>'
+            + '<div class="col-md-8">'
+              + '<div class="d-flex flex-wrap justify-content-center align-items-center mb-2">'
+                + '<button type="button" class="btn btn-sm btn-secondary" id="bookPreviewPrev"><i class="fa fa-arrow-left"></i> Previous</button>'
+                + '<label class="mx-2 mb-0" for="bookPreviewPage">Page</label>'
+                + '<select id="bookPreviewPage" class="form-control" style="width:auto;"></select>'
+                + '<span class="mx-2">of ' + total + '</span>'
+                + '<button type="button" class="btn btn-sm btn-secondary" id="bookPreviewNext">Next <i class="fa fa-arrow-right"></i></button>'
+              + '</div>'
+              + '<div class="text-center mb-2"><button type="button" class="btn btn-sm btn-outline-primary" id="bookPreviewToVideos"></button></div>'
+              + '<div class="text-center" style="min-height:300px;"><img id="bookPreviewImage" alt="" style="max-width:100%;border:1px solid #dde2ec;"></div>'
+              + '<div id="bookPreviewVideos" class="mt-3"></div>'
+            + '</div>'
+          + '</div>'
+        + '</div>'
+      + '</div></div>'
+    + '</div>'
+  );
+  $('body').append(modal);
+  for (var i = 1; i <= total; i++) {
+    $('#bookPreviewPage').append($('<option>').val(i).text(i + (labels[i - 1] && sameName(labels[i - 1]) !== String(i) ? ' (' + labels[i - 1] + ')' : '')));
+  }
+
+  function lessonOf(number) {
+    var found = -1;
+    firstPages.forEach(function(first, index) {
+      if (first && first <= number && (found < 0 || first > firstPages[found])) found = index;
+    });
+    return found;
+  }
+
+  function showLesson(index) {
+    if (index === lessonShown) return;
+    lessonShown = index;
+    var button = modal.find('[data-lesson]').removeClass('active').filter('[data-lesson="' + index + '"]').addClass('active');
+    button.find('small').removeClass('text-danger');
+    modal.find('[data-lesson]').not(button).find('small.d-block').addClass('text-danger');
+    var lesson = lessons[index] || {};
+    var videos = lesson.resources || [];
+    $('#bookPreviewToVideos').toggle(videos.length > 0).html('<i class="fa fa-arrow-down"></i> ' + bookCount(videos.length, 'video') + ' below the page');
+    $('#bookPreviewVideos').html(videos.length ? '<h6 class="mb-2">Videos of ' + escapeHtml(lesson.lessonName) + '</h6><div class="row">'
+      + videos.map(function(fileName) {
+        var url = data.videoUrl ? data.videoUrl(lesson, fileName) : getBookVideoUrl(lesson.folderName, fileName);
+        return '<div class="col-sm-6 mb-3"><video controls preload="none" src="' + escapeHtml(url) + '"></video>'
+          + '<div class="book-hint">' + escapeHtml(fileName) + '</div></div>';
+      }).join('') + '</div>' : '');
+  }
+
+  function showPage(number, lessonIndex) {
+    page = Math.min(Math.max(number, 1), total);
+    $('#bookPreviewImage').attr({src: data.pageUrl ? data.pageUrl(labels[page - 1]) : getPageImageUrl(page), alt: 'Page ' + (labels[page - 1] || page)});
+    $('#bookPreviewPage').val(page);
+    $('#bookPreviewPrev').prop('disabled', page <= 1);
+    $('#bookPreviewNext').prop('disabled', page >= total);
+    showLesson(lessonIndex === undefined ? lessonOf(page) : lessonIndex);
+  }
+
+  $('#bookPreviewToVideos').on('click', function() { $('#bookPreviewVideos')[0].scrollIntoView({behavior: 'smooth'}); });
+  $('#bookPreviewPrev').on('click', function() { showPage(page - 1); });
+  $('#bookPreviewNext').on('click', function() { showPage(page + 1); });
+  $('#bookPreviewPage').on('change', function() { showPage(Number(this.value)); });
+  modal.find('[data-lesson]').on('click', function() {
+    var index = Number($(this).attr('data-lesson'));
+    showPage(firstPages[index] || page, index);
   });
-  box.html(html + '<small class="d-block mt-2">The upload goes on when you close this page. '
-    + 'The result is shown in the list in Step 1.</small>');
+  // Also stops a video that is playing
+  modal.on('hidden.bs.modal', function() { modal.remove(); });
+  showPage(1);
+  modal.modal('show');
 }
 
 function showAllPages() {
